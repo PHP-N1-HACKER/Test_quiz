@@ -27,6 +27,12 @@ jobs:
       - name: Build APK
         run: |
           rm -rf .buildozer ~/.buildozer
+          mkdir -p ~/.config/pip
+          cat << 'EOF' > ~/.config/pip/pip.conf
+          [global]
+          disable-pip-version-check = true
+          EOF
+          export PIP_CONFIG_FILE="$HOME/.config/pip/pip.conf"
           yes | buildozer android debug || true
           SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
           if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
