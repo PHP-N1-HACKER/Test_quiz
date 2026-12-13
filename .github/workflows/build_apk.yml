@@ -17,6 +17,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check source files
+        run: python -m py_compile main.py
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -31,6 +34,11 @@ jobs:
           python -m pip install "cython==0.29.37" "buildozer==1.5.0"
 
       - name: Build APK
+        env:
+          # buildozer.spec dagi qiymatlardan ustun turadi
+          APP_P4A_BRANCH: v2024.01.21
+          # Bitta arxitektura: ikkinchisida pip buzilib qolayotgan edi
+          APP_ANDROID_ARCHS: arm64-v8a
         run: |
           yes | buildozer -v android debug
 
