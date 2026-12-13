@@ -28,6 +28,8 @@ jobs:
 
       - name: Install buildozer dependencies
         run: |
+          # Microsoft ombori 403 qaytarsa apt-get to'xtab qoladi, bizga u kerak emas
+          sudo grep -rl "packages.microsoft.com" /etc/apt/sources.list.d/ | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf automake autopoint libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
           python -m pip install --upgrade "pip==24.2" wheel setuptools
