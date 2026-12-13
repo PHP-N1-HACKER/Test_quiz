@@ -1,0 +1,432 @@
+import datetime
+import json
+import os
+import random
+import re
+from dataclasses import dataclass
+from typing import List, Optional
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.checkbox import CheckBox
+from kivy.uix.filechooser import FileChooserListView
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner
+
+TIME_PRESETS = [
+    ("10s", 10),
+    ("20s", 20),
+    ("30s", 30),
+    ("1m", 60),
+    ("2m", 120),
+    ("3m", 180),
+    ("4m", 240),
+    ("5m", 300),
+    ("6m", 360),
+    ("7m", 420),
+    ("8m", 480),
+    ("9m", 540),
+    ("10m", 600),
+]
+TIME_MAP = dict(TIME_PRESETS)
+
+
+@dataclass
+class QuestionItem:
+    question: str
+    options: List[str]
+    correct_index: int
+    explanation: Optional[str] = None
+
+
+def parse_json_questions(raw_text: str) -> List[QuestionItem]:
+    data = json.loads(raw_text)
+    if not isinstance(data, list) or not data:
+        raise ValueError("JSON ro'yxat ([...]) ko'rinishida va bo'sh bo'lmasligi kerak.")
+
+    result: List[QuestionItem] = []
+    for i, item in enumerate(data, start=1):
+        q_text = str(item.get("question", "")).strip()
+        options = [str(o).strip() for o in item.get("options", []) if str(o).strip()]
+        correct = item.get("correct")
+        exp = item.get("explanation")
+
+        if not q_text or len(options) < 2:
+            raise ValueError(f"{i}-savolda matn yoki kamida 2 ta variant yetishmayapti.")
+        if not isinstance(correct, int) or not (0 <= correct < len(options)):
+            raise ValueError(f"{i}-savolda 'correct' indeksi noto'g'ri.")
+
+        result.append(
+            QuestionItem(
+                question=q_text,
+                options=options,
+                correct_index=correct,
+                explanation=str(exp).strip() if exp else None,
+            )
+        )
+    return result
+
+
+def parse_txt_questions(raw_text: str) -> List[QuestionItem]:
+    blocks = re.split(r"\n\s*\n", raw_text.strip())
+    result: List[QuestionItem] = []
+
+    for idx, block in enumerate(blocks, start=1):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+
+        q_line = lines[0]
+        q_text = q_line.split(":", 1)[1].strip() if q_line.lower().startswith("savol:") else q_line
+
+        options: List[str] = []
+        correct_idx: Optional[int] = None
+        explanation: Optional[str] = None
+
+        for line in lines[1:]:
+            if line.lower().startswith(("izoh:", "explanation:")):
+                explanation = line.split(":", 1)[1].strip()
+                continue
+
+            is_correct = False
+            opt = line
+            if opt.startswith("*"):
+                is_correct = True
+                opt = opt[1:].strip()
+            if opt.startswith(("-", "•")):
+                opt = opt[1:].strip()
+
+            if opt:
+                if is_correct:
+                    correct_idx = len(options)
+                options.append(opt)
+
+        if not q_text or len(options) < 2 or correct_idx is None:
+            raise ValueError(f"{idx}-savol blokida xatolik bor.")
+
+        result.append(
+            QuestionItem(
+                question=q_text,
+                options=options,
+                correct_index=correct_idx,
+                explanation=explanation,
+            )
+        )
+
+    if not result:
+        raise ValueError("Fayldan savol topilmadi.")
+    return result
+
+
+class OfflineQuizLayout(BoxLayout):
+    def __init__(self, **kwargs):
+        super().__init__(orientation="vertical", padding=12, spacing=10, **kwargs)
+
+        self.source_questions: List[QuestionItem] = []
+        self.questions: List[QuestionItem] = []
+        self.current_index: int = 0
+        self.correct_count: int = 0
+        self.remaining_seconds: int = 30
+        self.timer_event = None
+        self.answered_current: bool = False
+        self.history_lines: List[str] = []
+
+        self.selected_time_label = "30s"
+        self.shuffle_enabled = False
+
+        top_bar = BoxLayout(size_hint_y=None, height=48, spacing=8)
+        self.btn_load = Button(text="Fayl yuklash", on_press=self.open_file_chooser)
+        self.btn_settings = Button(text="Sozlamalar", on_press=self.open_settings)
+        self.btn_stop = Button(text="To'xtatish", disabled=True, on_press=self.stop_quiz)
+        top_bar.add_widget(self.btn_load)
+        top_bar.add_widget(self.btn_settings)
+        top_bar.add_widget(self.btn_stop)
+        self.add_widget(top_bar)
+
+        status_bar = BoxLayout(size_hint_y=None, height=36, spacing=8)
+        self.lbl_status = Label(text="Savollar yuklanmagan", halign="left", valign="middle")
+        self.lbl_status.bind(size=self.lbl_status.setter("text_size"))
+        self.lbl_timer = Label(text="30s", size_hint_x=None, width=80)
+        status_bar.add_widget(self.lbl_status)
+        status_bar.add_widget(self.lbl_timer)
+        self.add_widget(status_bar)
+
+        self.lbl_question = Label(
+            text="Test ishlash uchun 'Fayl yuklash' tugmasini bosing (.json yoki .txt).",
+            size_hint_y=None,
+            height=110,
+            halign="left",
+            valign="top",
+        )
+        self.lbl_question.bind(size=self.lbl_question.setter("text_size"))
+        self.add_widget(self.lbl_question)
+
+        self.scroll = ScrollView()
+        self.options_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=8)
+        self.options_box.bind(minimum_height=self.options_box.setter("height"))
+        self.scroll.add_widget(self.options_box)
+        self.add_widget(self.scroll)
+
+        self.lbl_feedback = Label(text="", size_hint_y=None, height=64, halign="left", valign="middle")
+        self.lbl_feedback.bind(size=self.lbl_feedback.setter("text_size"))
+        self.add_widget(self.lbl_feedback)
+
+        self.btn_main = Button(
+            text="Testni boshlash",
+            size_hint_y=None,
+            height=52,
+            disabled=True,
+            on_press=self.on_main_button,
+        )
+        self.add_widget(self.btn_main)
+
+    def _get_start_dir(self) -> str:
+        for candidate in ("/storage/emulated/0/Download", "/sdcard/Download", "/storage/emulated/0", "/sdcard"):
+            if os.path.exists(candidate):
+                return candidate
+        return os.getcwd()
+
+    def show_message(self, title: str, text: str) -> None:
+        box = BoxLayout(orientation="vertical", padding=10, spacing=10)
+        lbl = Label(text=text)
+        btn = Button(text="OK", size_hint_y=None, height=44)
+        popup = Popup(title=title, content=box, size_hint=(0.85, 0.45))
+        btn.bind(on_press=popup.dismiss)
+        box.add_widget(lbl)
+        box.add_widget(btn)
+        popup.open()
+
+    def open_file_chooser(self, _instance) -> None:
+        content = BoxLayout(orientation="vertical", spacing=8, padding=8)
+        chooser = FileChooserListView(path=self._get_start_dir(), filters=["*.json", "*.txt"])
+        btns = BoxLayout(size_hint_y=None, height=46, spacing=8)
+        btn_cancel = Button(text="Bekor qilish")
+        btn_select = Button(text="Tanlash")
+        btns.add_widget(btn_cancel)
+        btns.add_widget(btn_select)
+        content.add_widget(chooser)
+        content.add_widget(btns)
+
+        popup = Popup(title="Test faylini tanlang (.json / .txt)", content=content, size_hint=(0.95, 0.9))
+        btn_cancel.bind(on_press=popup.dismiss)
+
+        def _select(_btn):
+            if not chooser.selection:
+                return
+            path = chooser.selection[0]
+            popup.dismiss()
+            self.load_file(path)
+
+        btn_select.bind(on_press=_select)
+        popup.open()
+
+    def load_file(self, path: str) -> None:
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                raw = f.read()
+
+            lower = path.lower()
+            if lower.endswith(".json"):
+                questions = parse_json_questions(raw)
+            elif lower.endswith(".txt"):
+                questions = parse_txt_questions(raw)
+            else:
+                raise ValueError("Faqat .json yoki .txt fayl tanlang.")
+
+            self.source_questions = questions
+            self.lbl_status.text = f"Savollar: {len(questions)} ta | Vaqt: {self.selected_time_label}"
+            self.lbl_question.text = f"Fayl yuklandi: {os.path.basename(path)} ({len(questions)} ta savol)."
+            self.lbl_feedback.text = ""
+            self.btn_main.disabled = False
+            self.btn_main.text = "Testni boshlash"
+        except Exception as exc:
+            self.show_message("Xatolik", str(exc))
+
+    def open_settings(self, _instance) -> None:
+        content = BoxLayout(orientation="vertical", padding=12, spacing=12)
+
+        content.add_widget(Label(text="Har bir savol vaqti (10s - 10m):", size_hint_y=None, height=30))
+        spinner = Spinner(
+            text=self.selected_time_label,
+            values=[label for label, _ in TIME_PRESETS],
+            size_hint_y=None,
+            height=44,
+        )
+        content.add_widget(spinner)
+
+        shuffle_row = BoxLayout(size_hint_y=None, height=40, spacing=8)
+        chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=40)
+        shuffle_row.add_widget(chk_shuffle)
+        shuffle_row.add_widget(Label(text="Savollarni aralashtirish", halign="left"))
+        content.add_widget(shuffle_row)
+
+        btn_save = Button(text="Saqlash", size_hint_y=None, height=46)
+        content.add_widget(btn_save)
+
+        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.85, 0.55))
+
+        def _save(_btn):
+            self.selected_time_label = spinner.text
+            self.shuffle_enabled = chk_shuffle.active
+            if self.source_questions:
+                self.lbl_status.text = (
+                    f"Savollar: {len(self.source_questions)} ta | Vaqt: {self.selected_time_label}"
+                )
+            popup.dismiss()
+
+        btn_save.bind(on_press=_save)
+        popup.open()
+
+    def on_main_button(self, _instance) -> None:
+        if not self.questions and not self.source_questions:
+            return
+
+        if self.btn_main.text == "Testni boshlash" or self.btn_main.text == "Qayta boshlash":
+            self.start_quiz()
+        elif self.btn_main.text in ("Keyingi savol", "Natijani ko'rish"):
+            self.current_index += 1
+            self.show_question()
+
+    def start_quiz(self) -> None:
+        self.questions = list(self.source_questions)
+        if self.shuffle_enabled:
+            random.shuffle(self.questions)
+
+        self.current_index = 0
+        self.correct_count = 0
+        self.history_lines = []
+        self.btn_stop.disabled = False
+        self.btn_load.disabled = True
+        self.btn_settings.disabled = True
+        self.show_question()
+
+    def show_question(self) -> None:
+        self._cancel_timer()
+        if self.current_index >= len(self.questions):
+            self.finish_quiz(stopped_early=False)
+            return
+
+        q = self.questions[self.current_index]
+        total = len(self.questions)
+        num = self.current_index + 1
+
+        self.answered_current = False
+        self.lbl_status.text = f"Savol {num}/{total} | To'g'ri: {self.correct_count}"
+        self.lbl_question.text = q.question
+        self.lbl_feedback.text = ""
+        self.btn_main.disabled = True
+        self.btn_main.text = "Keyingi savol"
+
+        self.options_box.clear_widgets()
+        for idx, opt_text in enumerate(q.options):
+            btn = Button(
+                text=opt_text,
+                size_hint_y=None,
+                height=52,
+                on_press=lambda _b, chosen=idx: self.choose_answer(chosen),
+            )
+            self.options_box.add_widget(btn)
+
+        self.remaining_seconds = TIME_MAP[self.selected_time_label]
+        self.lbl_timer.text = f"{self.remaining_seconds}s"
+        self.timer_event = Clock.schedule_interval(self._tick_timer, 1)
+
+    def _tick_timer(self, _dt) -> None:
+        self.remaining_seconds -= 1
+        self.lbl_timer.text = f"{max(self.remaining_seconds, 0)}s"
+        if self.remaining_seconds <= 0:
+            self._cancel_timer()
+            self.choose_answer(-1)
+
+    def _cancel_timer(self) -> None:
+        if self.timer_event is not None:
+            self.timer_event.cancel()
+            self.timer_event = None
+
+    def choose_answer(self, chosen_idx: int) -> None:
+        if self.answered_current:
+            return
+        self.answered_current = True
+        self._cancel_timer()
+
+        q = self.questions[self.current_index]
+        is_correct = chosen_idx == q.correct_index
+        if is_correct:
+            self.correct_count += 1
+
+        chosen_label = (
+            q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
+        )
+        correct_label = q.options[q.correct_index]
+
+        feedback = "To'g'ri!" if is_correct else f"Xato. To'g'ri javob: {correct_label}"
+        if q.explanation:
+            feedback += f"\nIzoh: {q.explanation}"
+        self.lbl_feedback.text = feedback
+
+        self.history_lines.append(
+            f"{self.current_index + 1}. [{'TOG\'RI' if is_correct else 'XATO'}] {q.question}\n"
+            f"   Tanlov: {chosen_label} | To'g'ri: {correct_label}"
+        )
+
+        self.btn_main.disabled = False
+        if self.current_index + 1 >= len(self.questions):
+            self.btn_main.text = "Natijani ko'rish"
+        else:
+            self.btn_main.text = "Keyingi savol"
+
+    def stop_quiz(self, _instance) -> None:
+        self.finish_quiz(stopped_early=True)
+
+    def finish_quiz(self, stopped_early: bool) -> None:
+        self._cancel_timer()
+        self.btn_stop.disabled = True
+        self.btn_load.disabled = False
+        self.btn_settings.disabled = False
+        self.options_box.clear_widgets()
+
+        answered = len(self.history_lines)
+        total = len(self.questions)
+        denom = answered if stopped_early else total
+        percent = round((self.correct_count / denom) * 100) if denom else 0
+
+        status_word = "To'xtatildi" if stopped_early else "Yakunlandi"
+        summary = (
+            f"Holat: {status_word}\n"
+            f"Javob berilgan: {answered}/{total}\n"
+            f"To'g'ri javoblar: {self.correct_count}/{denom} ({percent}%)"
+        )
+        self.lbl_question.text = summary
+        self.lbl_feedback.text = ""
+        self.btn_main.disabled = False
+        self.btn_main.text = "Qayta boshlash"
+
+        if answered > 0:
+            saved_path = self._save_result_file(summary)
+            if saved_path:
+                self.lbl_feedback.text = f"Natija saqlandi: {saved_path}"
+
+    def _save_result_file(self, summary: str) -> Optional[str]:
+        try:
+            target_dir = self._get_start_dir()
+            fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+            full_path = os.path.join(target_dir, fname)
+            with open(full_path, "w", encoding="utf-8") as f:
+                f.write(summary + "\n\n" + "\n\n".join(self.history_lines))
+            return full_path
+        except Exception:
+            return None
+
+
+class OfflineQuizApp(App):
+    def build(self):
+        self.title = "Offline Quiz"
+        return OfflineQuizLayout()
+
+
+if __name__ == "__main__":
+    OfflineQuizApp().run()
