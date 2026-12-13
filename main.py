@@ -16,6 +16,7 @@ from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
+from kivy.utils import platform
 
 TIME_PRESETS = [
     ("10s", 10),
@@ -33,6 +34,7 @@ TIME_PRESETS = [
     ("10m", 600),
 ]
 TIME_MAP = dict(TIME_PRESETS)
+PICK_FILE_REQUEST = 1001
 
 
 @dataclass
@@ -138,6 +140,11 @@ class OfflineQuizLayout(BoxLayout):
         self.selected_time_label = "30s"
         self.shuffle_enabled = False
 
+        if platform == "android":
+            from android import activity
+
+            activity.bind(on_activity_result=self._on_activity_result)
+
         top_bar = BoxLayout(size_hint_y=None, height=48, spacing=8)
         self.btn_load = Button(text="Fayl yuklash", on_press=self.open_file_chooser)
         self.btn_settings = Button(text="Sozlamalar", on_press=self.open_settings)
@@ -201,6 +208,10 @@ class OfflineQuizLayout(BoxLayout):
         popup.open()
 
     def open_file_chooser(self, _instance) -> None:
+        if platform == "android":
+            self._open_android_picker()
+            return
+
         content = BoxLayout(orientation="vertical", spacing=8, padding=8)
         chooser = FileChooserListView(path=self._get_start_dir(), filters=["*.json", "*.txt"])
         btns = BoxLayout(size_hint_y=None, height=46, spacing=8)
@@ -224,12 +235,58 @@ class OfflineQuizLayout(BoxLayout):
         btn_select.bind(on_press=_select)
         popup.open()
 
+    def _open_android_picker(self) -> None:
+        # Android tizimining fayl tanlash oynasi: hech qanday ruxsat talab qilmaydi
+        from android import mActivity
+        from jnius import autoclass
+
+        Intent = autoclass("android.content.Intent")
+        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.setType("*/*")
+        mActivity.startActivityForResult(intent, PICK_FILE_REQUEST)
+
+    def _on_activity_result(self, request_code, result_code, intent) -> None:
+        # -1 = Activity.RESULT_OK
+        if request_code != PICK_FILE_REQUEST or result_code != -1 or intent is None:
+            return
+        uri = intent.getData()
+        # Natija boshqa oqimda keladi, interfeys esa Kivy oqimida yangilanishi kerak
+        Clock.schedule_once(lambda _dt: self._load_android_uri(uri))
+
+    def _load_android_uri(self, uri) -> None:
+        try:
+            from android import mActivity
+
+            resolver = mActivity.getContentResolver()
+
+            name = ""
+            cursor = resolver.query(uri, None, None, None, None)
+            if cursor is not None:
+                if cursor.moveToFirst():
+                    name = cursor.getString(cursor.getColumnIndex("_display_name"))
+                cursor.close()
+
+            fd = resolver.openFileDescriptor(uri, "r").detachFd()
+            with os.fdopen(fd, "r", encoding="utf-8-sig") as f:
+                raw = f.read()
+        except Exception as exc:
+            self.show_message("Xatolik", str(exc))
+            return
+        self._load_text(name, raw)
+
     def load_file(self, path: str) -> None:
         try:
             with open(path, "r", encoding="utf-8-sig") as f:
                 raw = f.read()
+        except Exception as exc:
+            self.show_message("Xatolik", str(exc))
+            return
+        self._load_text(os.path.basename(path), raw)
 
-            lower = path.lower()
+    def _load_text(self, name: str, raw: str) -> None:
+        try:
+            lower = name.lower()
             if lower.endswith(".json"):
                 questions = parse_json_questions(raw)
             elif lower.endswith(".txt"):
@@ -239,7 +296,7 @@ class OfflineQuizLayout(BoxLayout):
 
             self.source_questions = questions
             self.lbl_status.text = f"Savollar: {len(questions)} ta | Vaqt: {self.selected_time_label}"
-            self.lbl_question.text = f"Fayl yuklandi: {os.path.basename(path)} ({len(questions)} ta savol)."
+            self.lbl_question.text = f"Fayl yuklandi: {name} ({len(questions)} ta savol)."
             self.lbl_feedback.text = ""
             self.btn_main.disabled = False
             self.btn_main.text = "Testni boshlash"
@@ -368,8 +425,9 @@ class OfflineQuizLayout(BoxLayout):
             feedback += f"\nIzoh: {q.explanation}"
         self.lbl_feedback.text = feedback
 
+        mark = "TOG'RI" if is_correct else "XATO"
         self.history_lines.append(
-            f"{self.current_index + 1}. [{'TOG\'RI' if is_correct else 'XATO'}] {q.question}\n"
+            f"{self.current_index + 1}. [{mark}] {q.question}\n"
             f"   Tanlov: {chosen_label} | To'g'ri: {correct_label}"
         )
 
@@ -412,14 +470,41 @@ class OfflineQuizLayout(BoxLayout):
 
     def _save_result_file(self, summary: str) -> Optional[str]:
         try:
-            target_dir = self._get_start_dir()
             fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+            text = summary + "\n\n" + "\n\n".join(self.history_lines)
+            if platform == "android":
+                return self._save_android(fname, text)
+            target_dir = self._get_start_dir()
             full_path = os.path.join(target_dir, fname)
             with open(full_path, "w", encoding="utf-8") as f:
-                f.write(summary + "\n\n" + "\n\n".join(self.history_lines))
+                f.write(text)
             return full_path
         except Exception:
             return None
+
+    def _save_android(self, fname: str, text: str) -> str:
+        from android import mActivity
+        from jnius import autoclass
+
+        # Android 10 dan past: ilovaning o'z papkasiga yoziladi
+        if autoclass("android.os.Build$VERSION").SDK_INT < 29:
+            full_path = os.path.join(mActivity.getExternalFilesDir(None).getAbsolutePath(), fname)
+            with open(full_path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return full_path
+
+        # Android 10+: "Download" papkasiga MediaStore orqali yoziladi
+        ContentValues = autoclass("android.content.ContentValues")
+        Downloads = autoclass("android.provider.MediaStore$Downloads")
+        values = ContentValues()
+        values.put("_display_name", fname)
+        values.put("mime_type", "text/plain")
+        resolver = mActivity.getContentResolver()
+        uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
+        fd = resolver.openFileDescriptor(uri, "w").detachFd()
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        return f"Download/{fname}"
 
 
 class OfflineQuizApp(App):
