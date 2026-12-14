@@ -4,13 +4,13 @@ import os
 import random
 import re
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
-from kivy.metrics import sp
+from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
@@ -41,19 +41,20 @@ TIME_MAP = dict(TIME_PRESETS)
 PICK_FILE_REQUEST = 1001
 
 # Past ochiq ko'k fon va ranglar (RGBA)
-COLOR_PASTEL_BLUE = (0.73, 0.87, 0.98, 1.0)    # Past ochiq ko'k orqa fon
-COLOR_CARD_BLUE = (0.62, 0.81, 0.96, 1.0)      # Panel / oldingi savol bloki rangi
-COLOR_BTN_DEFAULT = (0.96, 0.98, 1.0, 1.0)     # Oddiy tugma rangi
-COLOR_BTN_PRIMARY = (0.20, 0.52, 0.85, 1.0)    # Asosiy (Start) tugma rangi
-COLOR_BTN_DANGER = (0.85, 0.30, 0.30, 1.0)     # To'xtatish / Chiqish tugma rangi
-COLOR_CORRECT = (0.15, 0.75, 0.35, 1.0)        # To'g'ri javob (yashil)
-COLOR_WRONG = (0.90, 0.24, 0.24, 1.0)          # Noto'g'ri javob (qizil)
-COLOR_TEXT_DARK = (0.06, 0.13, 0.24, 1.0)      # To'q matn rangi
-COLOR_TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)        # Oq matn rangi
+COLOR_PASTEL_BLUE = (0.73, 0.87, 0.98, 1.0)
+COLOR_CARD_BLUE = (0.60, 0.80, 0.96, 1.0)
+COLOR_NAV_BAR = (0.83, 0.92, 0.99, 1.0)
+COLOR_BTN_DEFAULT = (0.96, 0.98, 1.0, 1.0)
+COLOR_BTN_PRIMARY = (0.20, 0.52, 0.85, 1.0)
+COLOR_BTN_DANGER = (0.85, 0.30, 0.30, 1.0)
+COLOR_CORRECT = (0.15, 0.75, 0.35, 1.0)
+COLOR_WRONG = (0.90, 0.24, 0.24, 1.0)
+COLOR_TEXT_DARK = (0.06, 0.13, 0.24, 1.0)
+COLOR_TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)
 
 MIN_FONT_SIZE = 12
-MAX_FONT_SIZE = 30
-DEFAULT_FONT_SIZE = 16
+MAX_FONT_SIZE = 28
+DEFAULT_FONT_SIZE = 15
 
 
 @dataclass
@@ -62,6 +63,14 @@ class QuestionItem:
     options: List[str]
     correct_index: int
     explanation: Optional[str] = None
+
+
+@dataclass
+class AnswerRecord:
+    chosen_idx: int
+    is_correct: bool
+    chosen_label: str
+    correct_label: str
 
 
 def parse_json_questions(raw_text: str) -> List[QuestionItem]:
@@ -157,25 +166,27 @@ class OfflineQuizController(BoxLayout):
         self.loaded_file_name: str = ""
         self.questions: List[QuestionItem] = []
         self.current_index: int = 0
-        self.correct_count: int = 0
         self.remaining_seconds: int = 30
         self.timer_event = None
-        self.answered_current: bool = False
-        self.history_lines: List[str] = []
-        self.last_qa_summary: Optional[str] = None
+        self.answered_map: Dict[int, AnswerRecord] = {}
         self.option_buttons: List[Button] = []
+        self.nav_buttons: List[Button] = []
 
         self.selected_time_label = "30s"
         self.shuffle_enabled = False
         self.base_font_size = DEFAULT_FONT_SIZE
-        self.mode: str = "menu"  # "menu" yoki "quiz"
+        self.mode: str = "menu"
 
         if platform == "android":
             from android import activity
 
             activity.bind(on_activity_result=self._on_activity_result)
 
-        self.root_container = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        self.root_container = BoxLayout(
+            orientation="vertical",
+            padding=[dp(10), dp(14), dp(10), dp(10)],
+            spacing=dp(8),
+        )
         self.add_widget(self.root_container)
 
         self._build_menu_view()
@@ -202,13 +213,12 @@ class OfflineQuizController(BoxLayout):
         return btn
 
     def _build_menu_view(self) -> None:
-        self.menu_view = BoxLayout(orientation="vertical", spacing=14)
+        self.menu_view = BoxLayout(orientation="vertical", spacing=dp(12))
 
-        # Yuqori qismda Yordam tugmasi
-        help_bar = BoxLayout(size_hint_y=None, height=44)
+        help_bar = BoxLayout(size_hint_y=None, height=dp(42))
         help_bar.add_widget(BoxLayout())
         self.btn_help = self._style_button(
-            Button(text="Yordam", size_hint_x=None, width=110, on_press=self.open_help),
+            Button(text="Yordam", size_hint_x=None, width=dp(100), on_press=self.open_help),
             bg_color=COLOR_CARD_BLUE,
             text_color=COLOR_TEXT_DARK,
             font_scale=-1,
@@ -216,8 +226,7 @@ class OfflineQuizController(BoxLayout):
         help_bar.add_widget(self.btn_help)
         self.menu_view.add_widget(help_bar)
 
-        # Sarlavha va yuklangan fayl ma'lumoti
-        header_box = BoxLayout(orientation="vertical", size_hint_y=None, height=110, spacing=4)
+        header_box = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(105), spacing=dp(4))
         self.lbl_menu_title = Label(
             text="BOSH MENYU",
             color=COLOR_TEXT_DARK,
@@ -235,8 +244,7 @@ class OfflineQuizController(BoxLayout):
         header_box.add_widget(self.lbl_menu_info)
         self.menu_view.add_widget(header_box)
 
-        # Markaziy qator: Chapda Sozlamalar, O'rtada Start, O'ngda Fayl yuklash
-        center_row = BoxLayout(size_hint_y=None, height=84, spacing=10)
+        center_row = BoxLayout(size_hint_y=None, height=dp(76), spacing=dp(8))
         self.btn_menu_settings = self._style_button(
             Button(text="Sozlamalar", on_press=self.open_settings),
             bg_color=COLOR_BTN_DEFAULT,
@@ -263,8 +271,7 @@ class OfflineQuizController(BoxLayout):
         self.menu_view.add_widget(center_row)
         self.menu_view.add_widget(BoxLayout())
 
-        # Bosh menyu pastida Chiqish tugmasi
-        menu_bottom = BoxLayout(size_hint_y=None, height=50)
+        menu_bottom = BoxLayout(size_hint_y=None, height=dp(48))
         self.btn_menu_exit = self._style_button(
             Button(text="Chiqish", on_press=self.exit_app),
             bg_color=COLOR_BTN_DANGER,
@@ -274,19 +281,26 @@ class OfflineQuizController(BoxLayout):
         self.menu_view.add_widget(menu_bottom)
 
     def _build_quiz_view(self) -> None:
-        self.quiz_view = BoxLayout(orientation="vertical", spacing=8)
+        # Ustma-ust tushmasligi uchun barcha qismlar aniq vertikal tartibda joylashtiriladi
+        self.quiz_view = BoxLayout(orientation="vertical", spacing=dp(6))
 
-        # 1. Yuqori panel: Jami testlar, joriy test raqami, taymer va Sozlamalar tugmasi
-        top_panel = BoxLayout(orientation="vertical", size_hint_y=None, height=78, spacing=4)
+        # 1. Yuqori boshqaruv paneli (Testlar soni, joriy test, taymer va Sozlamalar)
+        top_panel = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(72),
+            padding=[dp(6), dp(4)],
+            spacing=dp(2),
+        )
         with top_panel.canvas.before:
-            self._top_bg_color = Color(*COLOR_CARD_BLUE)
+            Color(*COLOR_CARD_BLUE)
             self._top_bg_rect = Rectangle(pos=top_panel.pos, size=top_panel.size)
         top_panel.bind(
             pos=lambda inst, p: setattr(self._top_bg_rect, "pos", p),
             size=lambda inst, s: setattr(self._top_bg_rect, "size", s),
         )
 
-        top_row1 = BoxLayout(size_hint_y=None, height=34, padding=(8, 2), spacing=8)
+        top_row1 = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(6))
         self.lbl_quiz_progress = Label(
             text="Test 0 / 0",
             color=COLOR_TEXT_DARK,
@@ -300,7 +314,7 @@ class OfflineQuizController(BoxLayout):
             color=COLOR_TEXT_DARK,
             bold=True,
             size_hint_x=None,
-            width=70,
+            width=dp(58),
             halign="right",
             valign="middle",
         )
@@ -308,16 +322,16 @@ class OfflineQuizController(BoxLayout):
         top_row1.add_widget(self.lbl_quiz_progress)
         top_row1.add_widget(self.lbl_timer)
 
-        top_row2 = BoxLayout(size_hint_y=None, height=38, padding=(8, 0, 8, 4), spacing=8)
+        top_row2 = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
         self.lbl_score = Label(
-            text="To'g'ri: 0",
+            text="To'g'ri: 0 / 0",
             color=COLOR_TEXT_DARK,
             halign="left",
             valign="middle",
         )
         self.lbl_score.bind(size=self.lbl_score.setter("text_size"))
         self.btn_quiz_settings = self._style_button(
-            Button(text="Sozlamalar", size_hint_x=None, width=125, on_press=self.open_settings),
+            Button(text="Sozlamalar", size_hint_x=None, width=dp(106), on_press=self.open_settings),
             bg_color=COLOR_BTN_DEFAULT,
             text_color=COLOR_TEXT_DARK,
             font_scale=-2,
@@ -329,59 +343,79 @@ class OfflineQuizController(BoxLayout):
         top_panel.add_widget(top_row2)
         self.quiz_view.add_widget(top_panel)
 
-        # 2. Oldingi test savoli va javobini ko'rsatuvchi blok
-        self.prev_box = BoxLayout(orientation="vertical", size_hint_y=None, height=74, padding=(8, 6))
-        with self.prev_box.canvas.before:
-            self._prev_bg_color = Color(0.84, 0.92, 0.99, 1.0)
-            self._prev_bg_rect = Rectangle(pos=self.prev_box.pos, size=self.prev_box.size)
-        self.prev_box.bind(
-            pos=lambda inst, p: setattr(self._prev_bg_rect, "pos", p),
-            size=lambda inst, s: setattr(self._prev_bg_rect, "size", s),
+        # 2. Barcha test raqamlari ketma-ketligi (bosib istalgan savolga o'tish uchun)
+        nav_wrapper = BoxLayout(size_hint_y=None, height=dp(44), padding=[dp(4), dp(3)])
+        with nav_wrapper.canvas.before:
+            Color(*COLOR_NAV_BAR)
+            self._nav_bg_rect = Rectangle(pos=nav_wrapper.pos, size=nav_wrapper.size)
+        nav_wrapper.bind(
+            pos=lambda inst, p: setattr(self._nav_bg_rect, "pos", p),
+            size=lambda inst, s: setattr(self._nav_bg_rect, "size", s),
         )
-        self.lbl_prev_qa = Label(
-            text="Oldingi savol: hali yo'q (1-test)",
-            color=COLOR_TEXT_DARK,
-            halign="left",
-            valign="top",
+        self.nav_scroll = ScrollView(
+            do_scroll_x=True,
+            do_scroll_y=False,
+            bar_width=dp(3),
         )
-        self.lbl_prev_qa.bind(
-            width=lambda inst, w: setattr(inst, "text_size", (w, None)),
-            texture_size=lambda inst, ts: setattr(self.prev_box, "height", min(max(ts[1] + 14, 54), 130)),
+        self.nav_box = BoxLayout(
+            orientation="horizontal",
+            size_hint_x=None,
+            size_hint_y=1,
+            spacing=dp(5),
         )
-        self.prev_box.add_widget(self.lbl_prev_qa)
-        self.quiz_view.add_widget(self.prev_box)
+        self.nav_box.bind(minimum_width=self.nav_box.setter("width"))
+        self.nav_scroll.add_widget(self.nav_box)
+        nav_wrapper.add_widget(self.nav_scroll)
+        self.quiz_view.add_widget(nav_wrapper)
 
-        # 3. Joriy savol matni
-        self.q_scroll = ScrollView(size_hint_y=0.25)
+        # 3. Joriy savol matni (o'z ScrollView maydonida, ustma-ust tushmaydi)
+        self.q_scroll = ScrollView(
+            size_hint_y=None,
+            height=dp(96),
+            do_scroll_x=False,
+            do_scroll_y=True,
+            bar_width=dp(3),
+        )
         self.lbl_question = Label(
             text="",
             color=COLOR_TEXT_DARK,
             bold=True,
             size_hint_y=None,
+            height=dp(40),
             halign="left",
             valign="top",
         )
         self.lbl_question.bind(
-            width=lambda inst, w: setattr(inst, "text_size", (w, None)),
-            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 50)),
+            width=lambda inst, w: setattr(inst, "text_size", (max(w - dp(4), dp(20)), None)),
+            texture_size=self._update_question_label_height,
         )
         self.q_scroll.add_widget(self.lbl_question)
         self.quiz_view.add_widget(self.q_scroll)
 
-        # 4. Variantlar ro'yxati
-        self.scroll = ScrollView(size_hint_y=0.75)
-        self.options_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=8)
+        # 4. Javob variantlari (asosiy bo'sh joyni egallaydi, ichida aylantiriladi)
+        self.scroll = ScrollView(
+            size_hint_y=1,
+            do_scroll_x=False,
+            do_scroll_y=True,
+            bar_width=dp(4),
+        )
+        self.options_box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=dp(7),
+            padding=[0, dp(2)],
+        )
         self.options_box.bind(minimum_height=self.options_box.setter("height"))
         self.scroll.add_widget(self.options_box)
         self.quiz_view.add_widget(self.scroll)
 
-        # 5. Joriy javob izohi va "Keyingi savol" tugmasi
+        # 5. Javob xabari / izoh + Keyingi savol tugmasi
         self.lbl_feedback = Label(
             text="",
             color=COLOR_TEXT_DARK,
             bold=True,
             size_hint_y=None,
-            height=54,
+            height=dp(36),
             halign="left",
             valign="middle",
         )
@@ -389,14 +423,14 @@ class OfflineQuizController(BoxLayout):
         self.quiz_view.add_widget(self.lbl_feedback)
 
         self.btn_next = self._style_button(
-            Button(text="Keyingi savol", size_hint_y=None, height=48, disabled=True, on_press=self.on_next_button),
+            Button(text="Keyingi savol", size_hint_y=None, height=dp(44), on_press=self.on_next_button),
             bg_color=COLOR_BTN_PRIMARY,
             text_color=COLOR_TEXT_LIGHT,
         )
         self.quiz_view.add_widget(self.btn_next)
 
-        # 6. Pastki qism: Testni to'xtatish va Chiqish tugmalari
-        bottom_bar = BoxLayout(size_hint_y=None, height=48, spacing=10)
+        # 6. Pastki panel: Testni to'xtatish va Chiqish
+        bottom_bar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
         self.btn_stop = self._style_button(
             Button(text="Testni to'xtatish", on_press=self.stop_quiz),
             bg_color=COLOR_BTN_DEFAULT,
@@ -412,6 +446,9 @@ class OfflineQuizController(BoxLayout):
         bottom_bar.add_widget(self.btn_stop)
         bottom_bar.add_widget(self.btn_exit)
         self.quiz_view.add_widget(bottom_bar)
+
+    def _update_question_label_height(self, inst: Label, texture_size) -> None:
+        inst.height = max(texture_size[1] + dp(8), dp(36))
 
     def show_main_menu(self) -> None:
         self._cancel_timer()
@@ -449,10 +486,9 @@ class OfflineQuizController(BoxLayout):
         self.lbl_quiz_progress.font_size = sp(fs)
         self.lbl_timer.font_size = sp(fs)
         self.lbl_score.font_size = sp(max(fs - 1, 11))
-        self.lbl_prev_qa.font_size = sp(max(fs - 2, 11))
-        self.lbl_question.font_size = sp(fs + 2)
+        self.lbl_question.font_size = sp(fs + 1)
         self.lbl_feedback.font_size = sp(max(fs - 1, 12))
-        self.lbl_feedback.height = max(54, int(fs * 3.2))
+        self.lbl_feedback.height = max(dp(36), sp(fs * 2.1))
 
         self._style_button(self.btn_help, COLOR_CARD_BLUE, COLOR_TEXT_DARK, -1)
         self._style_button(self.btn_menu_settings, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -1)
@@ -467,16 +503,68 @@ class OfflineQuizController(BoxLayout):
 
         for btn in self.option_buttons:
             btn.font_size = sp(fs)
+        for btn in self.nav_buttons:
+            btn.font_size = sp(max(fs - 2, 11))
+
+    def _rebuild_nav_numbers(self) -> None:
+        self.nav_box.clear_widgets()
+        self.nav_buttons = []
+        for idx in range(len(self.questions)):
+            btn = Button(
+                text=str(idx + 1),
+                size_hint=(None, 1),
+                width=dp(38),
+                on_press=lambda _b, target=idx: self.go_to_question(target),
+            )
+            self.nav_buttons.append(btn)
+            self.nav_box.add_widget(btn)
+        self._refresh_nav_styles()
+
+    def _refresh_nav_styles(self) -> None:
+        for idx, btn in enumerate(self.nav_buttons):
+            rec = self.answered_map.get(idx)
+            is_current = idx == self.current_index
+            if rec is not None:
+                bg = COLOR_CORRECT if rec.is_correct else COLOR_WRONG
+                fg = COLOR_TEXT_LIGHT
+            elif is_current:
+                bg = COLOR_BTN_PRIMARY
+                fg = COLOR_TEXT_LIGHT
+            else:
+                bg = COLOR_BTN_DEFAULT
+                fg = COLOR_TEXT_DARK
+
+            self._style_button(btn, bg_color=bg, text_color=fg, font_scale=-2)
+            if is_current:
+                btn.bold = True
+            else:
+                btn.bold = False
+
+        if 0 <= self.current_index < len(self.nav_buttons):
+            Clock.schedule_once(lambda _dt: self._scroll_nav_to_current(), 0.05)
+
+    def _scroll_nav_to_current(self) -> None:
+        if not self.nav_buttons or self.nav_box.width <= self.nav_scroll.width:
+            return
+        target_btn = self.nav_buttons[self.current_index]
+        max_scroll = max(self.nav_box.width - self.nav_scroll.width, 1)
+        desired_x = max(0.0, min(max_scroll, target_btn.center_x - self.nav_scroll.width / 2))
+        self.nav_scroll.scroll_x = desired_x / max_scroll
+
+    def go_to_question(self, index: int) -> None:
+        if 0 <= index < len(self.questions):
+            self.current_index = index
+            self.show_question()
 
     def open_help(self, _instance) -> None:
         help_text = (
-            "1. Bosh menyuda 'Fayl yuklash' tugmasi orqali .json yoki .txt test faylini tanlang.\n"
-            "2. 'Sozlamalar' bo'limidan vaqt, savollarni aralashtirish va yozuv o'lchamini (A- / A+) sozlang.\n"
+            "1. Bosh menyuda 'Fayl yuklash' orqali .json yoki .txt test faylini tanlang.\n"
+            "2. 'Sozlamalar' bo'limidan har bir savol vaqtini, aralashtirishni va harf o'lchamini (A- / A+) sozlang.\n"
             "3. 'Start' tugmasi bilan testni boshlang.\n"
-            "4. To'g'ri javob yashil, noto'g'ri javob qizil rangda ko'rinadi; 2-savoldan oldingi savol va javob ko'rinadi.\n"
-            "5. Pastda 'Testni to'xtatish' (natijani saqlash) va 'Chiqish' tugmalari mavjud."
+            "4. Yuqoridagi raqamlar ketma-ketligi orqali istalgan savolga o'tishingiz mumkin (yashil — to'g'ri, qizil — xato).\n"
+            "5. 'Testni to'xtatish' natijani saqlab bosh menyuga qaytaradi, 'Chiqish' esa dasturni yopadi."
         )
-        box = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
         with box.canvas.before:
             Color(*COLOR_PASTEL_BLUE)
             rect = Rectangle(pos=box.pos, size=box.size)
@@ -490,12 +578,12 @@ class OfflineQuizController(BoxLayout):
         lbl.font_size = sp(max(self.base_font_size - 1, 13))
         lbl.bind(
             width=lambda inst, w: setattr(inst, "text_size", (w, None)),
-            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 120)),
+            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + dp(10), dp(120))),
         )
         scroll.add_widget(lbl)
 
         btn_close = self._style_button(
-            Button(text="Yopish", size_hint_y=None, height=44),
+            Button(text="Yopish", size_hint_y=None, height=dp(44)),
             bg_color=COLOR_BTN_PRIMARY,
             text_color=COLOR_TEXT_LIGHT,
         )
@@ -512,7 +600,7 @@ class OfflineQuizController(BoxLayout):
         return os.getcwd()
 
     def show_message(self, title: str, text: str) -> None:
-        box = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
         with box.canvas.before:
             Color(*COLOR_PASTEL_BLUE)
             rect = Rectangle(pos=box.pos, size=box.size)
@@ -521,9 +609,9 @@ class OfflineQuizController(BoxLayout):
             size=lambda inst, s: setattr(rect, "size", s),
         )
         lbl = Label(text=text, color=COLOR_TEXT_DARK, font_size=sp(self.base_font_size))
-        lbl.bind(width=lambda inst, w: setattr(inst, "text_size", (w - 20, None)))
+        lbl.bind(width=lambda inst, w: setattr(inst, "text_size", (w - dp(20), None)))
         btn = self._style_button(
-            Button(text="OK", size_hint_y=None, height=44),
+            Button(text="OK", size_hint_y=None, height=dp(44)),
             bg_color=COLOR_BTN_PRIMARY,
             text_color=COLOR_TEXT_LIGHT,
         )
@@ -538,9 +626,9 @@ class OfflineQuizController(BoxLayout):
             self._open_android_picker()
             return
 
-        content = BoxLayout(orientation="vertical", spacing=8, padding=8)
+        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
         chooser = FileChooserListView(path=self._get_start_dir(), filters=["*.json", "*.txt"])
-        btns = BoxLayout(size_hint_y=None, height=46, spacing=8)
+        btns = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         btn_cancel = self._style_button(Button(text="Bekor qilish"))
         btn_select = self._style_button(
             Button(text="Tanlash"),
@@ -629,7 +717,7 @@ class OfflineQuizController(BoxLayout):
             self.show_message("Xatolik", str(exc))
 
     def open_settings(self, _instance) -> None:
-        content = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        content = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
         with content.canvas.before:
             Color(*COLOR_PASTEL_BLUE)
             rect = Rectangle(pos=content.pos, size=content.size)
@@ -638,18 +726,17 @@ class OfflineQuizController(BoxLayout):
             size=lambda inst, s: setattr(rect, "size", s),
         )
 
-        lbl_time = Label(text="Har bir savol vaqti (10s - 10m):", color=COLOR_TEXT_DARK, size_hint_y=None, height=26)
+        lbl_time = Label(text="Har bir savol vaqti (10s - 10m):", color=COLOR_TEXT_DARK, size_hint_y=None, height=dp(26))
         spinner = Spinner(
             text=self.selected_time_label,
             values=[label for label, _ in TIME_PRESETS],
             size_hint_y=None,
-            height=42,
+            height=dp(42),
         )
         content.add_widget(lbl_time)
         content.add_widget(spinner)
 
-        # Harflarni katta va kichik qilish bo'limi
-        font_header = BoxLayout(size_hint_y=None, height=38, spacing=8)
+        font_header = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
         lbl_font = Label(
             text=f"Harf o'lchami: {self.base_font_size} sp",
             color=COLOR_TEXT_DARK,
@@ -659,12 +746,12 @@ class OfflineQuizController(BoxLayout):
         lbl_font.bind(size=lbl_font.setter("text_size"))
 
         btn_a_minus = self._style_button(
-            Button(text="A-", size_hint_x=None, width=48),
+            Button(text="A-", size_hint_x=None, width=dp(48)),
             bg_color=COLOR_BTN_DEFAULT,
             text_color=COLOR_TEXT_DARK,
         )
         btn_a_plus = self._style_button(
-            Button(text="A+", size_hint_x=None, width=48),
+            Button(text="A+", size_hint_x=None, width=dp(48)),
             bg_color=COLOR_BTN_DEFAULT,
             text_color=COLOR_TEXT_DARK,
         )
@@ -679,7 +766,7 @@ class OfflineQuizController(BoxLayout):
             value=self.base_font_size,
             step=1,
             size_hint_y=None,
-            height=34,
+            height=dp(34),
         )
 
         def _sync_font_label(new_val: int):
@@ -692,8 +779,8 @@ class OfflineQuizController(BoxLayout):
         btn_a_plus.bind(on_press=lambda _b: _sync_font_label(slider_font.value + 2))
         content.add_widget(slider_font)
 
-        shuffle_row = BoxLayout(size_hint_y=None, height=38, spacing=8)
-        chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=40)
+        shuffle_row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
+        chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=dp(40))
         lbl_shuffle = Label(text="Savollarni aralashtirish", color=COLOR_TEXT_DARK, halign="left", valign="middle")
         lbl_shuffle.bind(size=lbl_shuffle.setter("text_size"))
         shuffle_row.add_widget(chk_shuffle)
@@ -701,7 +788,7 @@ class OfflineQuizController(BoxLayout):
         content.add_widget(shuffle_row)
 
         btn_save = self._style_button(
-            Button(text="Saqlash", size_hint_y=None, height=46),
+            Button(text="Saqlash", size_hint_y=None, height=dp(46)),
             bg_color=COLOR_BTN_PRIMARY,
             text_color=COLOR_TEXT_LIGHT,
         )
@@ -729,40 +816,39 @@ class OfflineQuizController(BoxLayout):
             random.shuffle(self.questions)
 
         self.current_index = 0
-        self.correct_count = 0
-        self.history_lines = []
-        self.last_qa_summary = None
+        self.answered_map = {}
         self.show_quiz_screen()
+        self._rebuild_nav_numbers()
         self.show_question()
+
+    def _get_correct_count(self) -> int:
+        return sum(1 for rec in self.answered_map.values() if rec.is_correct)
 
     def show_question(self) -> None:
         self._cancel_timer()
-        if self.current_index >= len(self.questions):
+        total = len(self.questions)
+        if total == 0:
+            return
+
+        if self.current_index < 0:
+            self.current_index = 0
+        elif self.current_index >= total:
             self.finish_quiz(stopped_early=False)
             return
 
         q = self.questions[self.current_index]
-        total = len(self.questions)
         num = self.current_index + 1
 
-        self.answered_current = False
         self.lbl_quiz_progress.text = f"Test {num} / {total}"
-        self.lbl_score.text = f"To'g'ri: {self.correct_count}"
-
-        if self.last_qa_summary:
-            self.lbl_prev_qa.text = f"Oldingi test:\n{self.last_qa_summary}"
-        else:
-            self.lbl_prev_qa.text = "Oldingi test: hali yo'q (birinchi test)"
-
+        self.lbl_score.text = f"To'g'ri: {self._get_correct_count()} / {len(self.answered_map)}"
         self.lbl_question.text = f"{num}. {q.question}"
         self.q_scroll.scroll_y = 1.0
-        self.lbl_feedback.text = ""
-        self.btn_next.disabled = True
-        self.btn_next.text = "Natijani ko'rish" if num >= total else "Keyingi savol"
+        self.btn_next.text = "Yakunlash" if num >= total else "Keyingi savol"
 
         self.options_box.clear_widgets()
         self.option_buttons = []
 
+        existing_rec = self.answered_map.get(self.current_index)
         for idx, opt_text in enumerate(q.options):
             btn = Button(
                 text=opt_text,
@@ -774,20 +860,45 @@ class OfflineQuizController(BoxLayout):
                 disabled_color=COLOR_TEXT_DARK,
                 halign="left",
                 valign="middle",
-                padding=(14, 10),
+                padding=[dp(12), dp(8)],
                 size_hint_y=None,
+                height=dp(48),
                 on_press=lambda _b, chosen=idx: self.choose_answer(chosen),
             )
             btn.bind(
-                width=lambda inst, w: setattr(inst, "text_size", (max(w - 28, 50), None)),
-                texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 24, 52)),
+                width=lambda inst, w: setattr(inst, "text_size", (max(w - dp(24), dp(40)), None)),
+                texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + dp(18), dp(46))),
             )
             self.option_buttons.append(btn)
             self.options_box.add_widget(btn)
 
-        self.remaining_seconds = TIME_MAP[self.selected_time_label]
-        self.lbl_timer.text = f"{self.remaining_seconds}s"
-        self.timer_event = Clock.schedule_interval(self._tick_timer, 1)
+        if existing_rec is not None:
+            self._paint_answer_buttons(existing_rec.chosen_idx, q.correct_index)
+            self.lbl_feedback.text = self._format_feedback(existing_rec, q.explanation)
+            self.lbl_timer.text = "--"
+        else:
+            self.lbl_feedback.text = ""
+            self.remaining_seconds = TIME_MAP[self.selected_time_label]
+            self.lbl_timer.text = f"{self.remaining_seconds}s"
+            self.timer_event = Clock.schedule_interval(self._tick_timer, 1)
+
+        self._refresh_nav_styles()
+
+    def _paint_answer_buttons(self, chosen_idx: int, correct_idx: int) -> None:
+        for idx, btn in enumerate(self.option_buttons):
+            if idx == correct_idx:
+                btn.background_color = COLOR_CORRECT
+                btn.color = COLOR_TEXT_LIGHT
+            elif idx == chosen_idx:
+                btn.background_color = COLOR_WRONG
+                btn.color = COLOR_TEXT_LIGHT
+
+    @staticmethod
+    def _format_feedback(rec: AnswerRecord, explanation: Optional[str]) -> str:
+        msg = "To'g'ri!" if rec.is_correct else ("Vaqt tugadi!" if rec.chosen_idx < 0 else "Xato!")
+        if explanation:
+            msg += f" Izoh: {explanation}"
+        return msg
 
     def _tick_timer(self, _dt) -> None:
         self.remaining_seconds -= 1
@@ -802,57 +913,36 @@ class OfflineQuizController(BoxLayout):
             self.timer_event = None
 
     def choose_answer(self, chosen_idx: int) -> None:
-        if self.answered_current:
+        if self.current_index in self.answered_map:
             return
-        self.answered_current = True
         self._cancel_timer()
 
         q = self.questions[self.current_index]
         is_correct = chosen_idx == q.correct_index
-        if is_correct:
-            self.correct_count += 1
-
-        # To'g'ri javob yashil, noto'g'ri tanlov qizil bo'ladi
-        for idx, btn in enumerate(self.option_buttons):
-            if idx == q.correct_index:
-                btn.background_color = COLOR_CORRECT
-                btn.color = COLOR_TEXT_LIGHT
-            elif idx == chosen_idx:
-                btn.background_color = COLOR_WRONG
-                btn.color = COLOR_TEXT_LIGHT
-
         chosen_label = (
             q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
         )
         correct_label = q.options[q.correct_index]
-        mark = "TO'G'RI" if is_correct else "XATO"
 
-        feedback = "To'g'ri!" if is_correct else ("Vaqt tugadi!" if chosen_idx < 0 else "Xato!")
-        if q.explanation:
-            feedback += f" Izoh: {q.explanation}"
-        self.lbl_feedback.text = feedback
-        self.lbl_score.text = f"To'g'ri: {self.correct_count}"
-
-        self.history_lines.append(
-            f"{self.current_index + 1}. [{mark}] {q.question}\n"
-            f"   Tanlov: {chosen_label} | To'g'ri: {correct_label}"
+        rec = AnswerRecord(
+            chosen_idx=chosen_idx,
+            is_correct=is_correct,
+            chosen_label=chosen_label,
+            correct_label=correct_label,
         )
-        self.last_qa_summary = (
-            f"{self._shorten(q.question)}\n"
-            f"Javobingiz: {self._shorten(chosen_label)} ({mark})\n"
-            f"To'g'ri javob: {self._shorten(correct_label)}"
-        )
-        self.btn_next.disabled = False
+        self.answered_map[self.current_index] = rec
 
-    @staticmethod
-    def _shorten(text: str, limit: int = 60) -> str:
-        return text if len(text) <= limit else text[: limit - 3] + "..."
+        self._paint_answer_buttons(chosen_idx, q.correct_index)
+        self.lbl_feedback.text = self._format_feedback(rec, q.explanation)
+        self.lbl_score.text = f"To'g'ri: {self._get_correct_count()} / {len(self.answered_map)}"
+        self._refresh_nav_styles()
 
     def on_next_button(self, _instance) -> None:
-        if not self.answered_current:
-            return
-        self.current_index += 1
-        self.show_question()
+        if self.current_index + 1 >= len(self.questions):
+            self.finish_quiz(stopped_early=False)
+        else:
+            self.current_index += 1
+            self.show_question()
 
     def stop_quiz(self, _instance) -> None:
         self.finish_quiz(stopped_early=True)
@@ -860,31 +950,41 @@ class OfflineQuizController(BoxLayout):
     def finish_quiz(self, stopped_early: bool) -> None:
         self._cancel_timer()
 
-        answered = len(self.history_lines)
+        answered = len(self.answered_map)
         total = len(self.questions)
+        correct_total = self._get_correct_count()
         denom = answered if stopped_early else total
-        percent = round((self.correct_count / denom) * 100) if denom else 0
+        percent = round((correct_total / denom) * 100) if denom else 0
 
         status_word = "To'xtatildi" if stopped_early else "Yakunlandi"
         summary = (
             f"Holat: {status_word}\n"
             f"Javob berilgan: {answered}/{total}\n"
-            f"To'g'ri javoblar: {self.correct_count}/{denom} ({percent}%)"
+            f"To'g'ri javoblar: {correct_total}/{denom} ({percent}%)"
         )
 
         message = summary
         if answered > 0:
-            saved_path = self._save_result_file(summary)
+            saved_path = self._save_result_file(summary, correct_total)
             if saved_path:
                 message += f"\nNatija saqlandi: {saved_path}"
 
         self.show_main_menu()
         self.show_message("Natija", message)
 
-    def _save_result_file(self, summary: str) -> Optional[str]:
+    def _save_result_file(self, summary: str, correct_total: int) -> Optional[str]:
         try:
             fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-            text = summary + "\n\n" + "\n\n".join(self.history_lines)
+            history_lines: List[str] = []
+            for idx in sorted(self.answered_map.keys()):
+                rec = self.answered_map[idx]
+                q = self.questions[idx]
+                mark = "TOG'RI" if rec.is_correct else "XATO"
+                history_lines.append(
+                    f"{idx + 1}. [{mark}] {q.question}\n"
+                    f"   Tanlov: {rec.chosen_label} | To'g'ri: {rec.correct_label}"
+                )
+            text = summary + "\n\n" + "\n\n".join(history_lines)
             if platform == "android":
                 return self._save_android(fname, text)
             full_path = os.path.join(self._get_start_dir(), fname)
@@ -898,14 +998,12 @@ class OfflineQuizController(BoxLayout):
         from android import mActivity
         from jnius import autoclass
 
-        # Android 10 dan past: ilovaning o'z papkasiga yoziladi
         if autoclass("android.os.Build$VERSION").SDK_INT < 29:
             full_path = os.path.join(mActivity.getExternalFilesDir(None).getAbsolutePath(), fname)
             with open(full_path, "w", encoding="utf-8") as f:
                 f.write(text)
             return full_path
 
-        # Android 10+: "Download" papkasiga MediaStore orqali yoziladi
         ContentValues = autoclass("android.content.ContentValues")
         Downloads = autoclass("android.provider.MediaStore$Downloads")
         values = ContentValues()
