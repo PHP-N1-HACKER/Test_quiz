@@ -8,6 +8,8 @@ from typing import List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.graphics import Color, Rectangle
 from kivy.metrics import sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -38,10 +40,13 @@ TIME_PRESETS = [
 TIME_MAP = dict(TIME_PRESETS)
 PICK_FILE_REQUEST = 1001
 
-# Tugma ranglari (RGBA)
-COLOR_DEFAULT = (1.0, 1.0, 1.0, 1.0)
-COLOR_CORRECT = (0.18, 0.78, 0.32, 1.0)  # Yashil
-COLOR_WRONG = (0.90, 0.22, 0.22, 1.0)    # Qizil
+# Orqa fon va tugma ranglari (RGBA)
+COLOR_BG_BLUE = (0.07, 0.24, 0.52, 1.0)      # Asosiy ko'k orqa fon
+COLOR_DEFAULT = (0.93, 0.97, 1.0, 1.0)      # Oddiy variant tugmasi (och ko'kish-oq)
+COLOR_CORRECT = (0.15, 0.78, 0.35, 1.0)     # To'g'ri javob (yorqin yashil)
+COLOR_WRONG = (0.92, 0.24, 0.24, 1.0)       # Noto'g'ri javob (yorqin qizil)
+COLOR_TEXT_DARK = (0.07, 0.12, 0.22, 1.0)   # Variant matni rangi
+COLOR_TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)     # Oq matn
 
 MIN_FONT_SIZE = 12
 MAX_FONT_SIZE = 32
@@ -139,6 +144,13 @@ class OfflineQuizLayout(BoxLayout):
     def __init__(self, **kwargs):
         super().__init__(orientation="vertical", padding=12, spacing=10, **kwargs)
 
+        # Orqa fonni ko'k rangga bo'yash
+        Window.clearcolor = COLOR_BG_BLUE
+        with self.canvas.before:
+            self._bg_color = Color(*COLOR_BG_BLUE)
+            self._bg_rect = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._update_bg_rect, size=self._update_bg_rect)
+
         self.source_questions: List[QuestionItem] = []
         self.questions: List[QuestionItem] = []
         self.current_index: int = 0
@@ -185,17 +197,28 @@ class OfflineQuizLayout(BoxLayout):
 
         # Holat va taymer qatori
         status_bar = BoxLayout(size_hint_y=None, height=36, spacing=8)
-        self.lbl_status = Label(text="Savollar yuklanmagan", halign="left", valign="middle")
+        self.lbl_status = Label(
+            text="Savollar yuklanmagan",
+            color=COLOR_TEXT_LIGHT,
+            halign="left",
+            valign="middle",
+        )
         self.lbl_status.bind(size=self.lbl_status.setter("text_size"))
-        self.lbl_timer = Label(text="30s", size_hint_x=None, width=80)
+        self.lbl_timer = Label(
+            text="30s",
+            color=COLOR_TEXT_LIGHT,
+            size_hint_x=None,
+            width=80,
+        )
         status_bar.add_widget(self.lbl_status)
         status_bar.add_widget(self.lbl_timer)
         self.add_widget(status_bar)
 
-        # Savol matni (katta shriftda ham sig'ishi uchun ScrollView ichida)
+        # Savol matni
         self.q_scroll = ScrollView(size_hint_y=0.32)
         self.lbl_question = Label(
             text="Test ishlash uchun 'Fayl' tugmasini bosing (.json yoki .txt).",
+            color=COLOR_TEXT_LIGHT,
             size_hint_y=None,
             halign="left",
             valign="top",
@@ -215,7 +238,14 @@ class OfflineQuizLayout(BoxLayout):
         self.add_widget(self.scroll)
 
         # Izoh va natija xabari
-        self.lbl_feedback = Label(text="", size_hint_y=None, height=64, halign="left", valign="middle")
+        self.lbl_feedback = Label(
+            text="",
+            color=COLOR_TEXT_LIGHT,
+            size_hint_y=None,
+            height=64,
+            halign="left",
+            valign="middle",
+        )
         self.lbl_feedback.bind(size=self.lbl_feedback.setter("text_size"))
         self.add_widget(self.lbl_feedback)
 
@@ -230,6 +260,10 @@ class OfflineQuizLayout(BoxLayout):
         self.add_widget(self.btn_main)
 
         self.apply_font_size()
+
+    def _update_bg_rect(self, *_args) -> None:
+        self._bg_rect.pos = self.pos
+        self._bg_rect.size = self.size
 
     def change_font_size(self, delta: int) -> None:
         self.base_font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, self.base_font_size + delta))
@@ -369,7 +403,6 @@ class OfflineQuizLayout(BoxLayout):
         )
         content.add_widget(spinner)
 
-        # Shrift o'lchamini sozlash slayderi
         lbl_font = Label(
             text=f"Yozuv o'lchami: {self.base_font_size} sp",
             size_hint_y=None,
@@ -460,15 +493,17 @@ class OfflineQuizLayout(BoxLayout):
             btn = Button(
                 text=opt_text,
                 font_size=sp(self.base_font_size),
+                background_normal="",
+                background_down="",
                 background_color=COLOR_DEFAULT,
-                disabled_color=(1, 1, 1, 1),
+                color=COLOR_TEXT_DARK,
+                disabled_color=COLOR_TEXT_DARK,
                 halign="left",
                 valign="middle",
                 padding=(14, 10),
                 size_hint_y=None,
                 on_press=lambda _b, chosen=idx: self.choose_answer(chosen),
             )
-            # Matn tugma kengligiga moslashib, balandligi avtomatik o'sishi uchun
             btn.bind(
                 width=lambda inst, w: setattr(inst, "text_size", (max(w - 28, 50), None)),
                 texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 24, 52)),
@@ -503,13 +538,17 @@ class OfflineQuizLayout(BoxLayout):
         if is_correct:
             self.correct_count += 1
 
-        # Tugmalarni bo'yash va qayta bosishni bloklash
+        # Tugmalarni yashil / qizil rangga bo'yash
         for idx, btn in enumerate(self.option_buttons):
             btn.disabled = True
             if idx == q.correct_index:
-                btn.background_color = COLOR_CORRECT  # To'g'ri javob yashil
+                btn.background_color = COLOR_CORRECT
+                btn.color = COLOR_TEXT_LIGHT
+                btn.disabled_color = COLOR_TEXT_LIGHT
             elif idx == chosen_idx:
-                btn.background_color = COLOR_WRONG    # Noto'g'ri tanlov qizil
+                btn.background_color = COLOR_WRONG
+                btn.color = COLOR_TEXT_LIGHT
+                btn.disabled_color = COLOR_TEXT_LIGHT
 
         chosen_label = (
             q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
