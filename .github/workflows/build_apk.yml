@@ -35,6 +35,29 @@ jobs:
           python -m pip install --upgrade "pip==24.2" wheel setuptools
           python -m pip install "cython==0.29.37" "buildozer==1.5.0"
 
+      - name: Use Maven Central mirror
+        run: |
+          # repo1.maven.org 429 (Too Many Requests) qaytaradi, Google ko'zgusidan foydalanamiz
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle << 'EOF'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def useMirror = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def url = repo.url.toString()
+                      if (url.contains('repo.maven.apache.org') || url.contains('repo1.maven.org') || url.contains('jcenter.bintray.com')) {
+                          repo.url = mirror
+                      }
+                  }
+              }
+          }
+          settingsEvaluated { settings -> useMirror(settings.pluginManagement.repositories) }
+          allprojects {
+              useMirror(buildscript.repositories)
+              useMirror(repositories)
+          }
+          EOF
+
       - name: Build APK
         env:
           # buildozer.spec dagi qiymatlardan ustun turadi
