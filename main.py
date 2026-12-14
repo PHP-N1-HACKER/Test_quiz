@@ -8,6 +8,7 @@ from typing import List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.metrics import sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
@@ -15,6 +16,7 @@ from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.slider import Slider
 from kivy.uix.spinner import Spinner
 from kivy.utils import platform
 
@@ -35,6 +37,15 @@ TIME_PRESETS = [
 ]
 TIME_MAP = dict(TIME_PRESETS)
 PICK_FILE_REQUEST = 1001
+
+# Tugma ranglari (RGBA)
+COLOR_DEFAULT = (1.0, 1.0, 1.0, 1.0)
+COLOR_CORRECT = (0.18, 0.78, 0.32, 1.0)  # Yashil
+COLOR_WRONG = (0.90, 0.22, 0.22, 1.0)    # Qizil
+
+MIN_FONT_SIZE = 12
+MAX_FONT_SIZE = 32
+DEFAULT_FONT_SIZE = 16
 
 
 @dataclass
@@ -136,24 +147,43 @@ class OfflineQuizLayout(BoxLayout):
         self.timer_event = None
         self.answered_current: bool = False
         self.history_lines: List[str] = []
+        self.option_buttons: List[Button] = []
 
         self.selected_time_label = "30s"
         self.shuffle_enabled = False
+        self.base_font_size = DEFAULT_FONT_SIZE
 
         if platform == "android":
             from android import activity
 
             activity.bind(on_activity_result=self._on_activity_result)
 
-        top_bar = BoxLayout(size_hint_y=None, height=48, spacing=8)
-        self.btn_load = Button(text="Fayl yuklash", on_press=self.open_file_chooser)
-        self.btn_settings = Button(text="Sozlamalar", on_press=self.open_settings)
+        # Yuqori tugmalar paneli + Shrift o'lchami tugmalari (A- / A+)
+        top_bar = BoxLayout(size_hint_y=None, height=48, spacing=6)
+        self.btn_load = Button(text="Fayl", on_press=self.open_file_chooser)
+        self.btn_settings = Button(text="Sozlama", on_press=self.open_settings)
+        self.btn_font_down = Button(
+            text="A-",
+            size_hint_x=None,
+            width=46,
+            on_press=lambda _b: self.change_font_size(-2),
+        )
+        self.btn_font_up = Button(
+            text="A+",
+            size_hint_x=None,
+            width=46,
+            on_press=lambda _b: self.change_font_size(2),
+        )
         self.btn_stop = Button(text="To'xtatish", disabled=True, on_press=self.stop_quiz)
+
         top_bar.add_widget(self.btn_load)
         top_bar.add_widget(self.btn_settings)
+        top_bar.add_widget(self.btn_font_down)
+        top_bar.add_widget(self.btn_font_up)
         top_bar.add_widget(self.btn_stop)
         self.add_widget(top_bar)
 
+        # Holat va taymer qatori
         status_bar = BoxLayout(size_hint_y=None, height=36, spacing=8)
         self.lbl_status = Label(text="Savollar yuklanmagan", halign="left", valign="middle")
         self.lbl_status.bind(size=self.lbl_status.setter("text_size"))
@@ -162,26 +192,34 @@ class OfflineQuizLayout(BoxLayout):
         status_bar.add_widget(self.lbl_timer)
         self.add_widget(status_bar)
 
+        # Savol matni (katta shriftda ham sig'ishi uchun ScrollView ichida)
+        self.q_scroll = ScrollView(size_hint_y=0.32)
         self.lbl_question = Label(
-            text="Test ishlash uchun 'Fayl yuklash' tugmasini bosing (.json yoki .txt).",
+            text="Test ishlash uchun 'Fayl' tugmasini bosing (.json yoki .txt).",
             size_hint_y=None,
-            height=110,
             halign="left",
             valign="top",
         )
-        self.lbl_question.bind(size=self.lbl_question.setter("text_size"))
-        self.add_widget(self.lbl_question)
+        self.lbl_question.bind(
+            width=lambda inst, w: setattr(inst, "text_size", (w, None)),
+            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 60)),
+        )
+        self.q_scroll.add_widget(self.lbl_question)
+        self.add_widget(self.q_scroll)
 
-        self.scroll = ScrollView()
+        # Javob variantlari ro'yxati
+        self.scroll = ScrollView(size_hint_y=0.68)
         self.options_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=8)
         self.options_box.bind(minimum_height=self.options_box.setter("height"))
         self.scroll.add_widget(self.options_box)
         self.add_widget(self.scroll)
 
+        # Izoh va natija xabari
         self.lbl_feedback = Label(text="", size_hint_y=None, height=64, halign="left", valign="middle")
         self.lbl_feedback.bind(size=self.lbl_feedback.setter("text_size"))
         self.add_widget(self.lbl_feedback)
 
+        # Asosiy boshqaruv tugmasi
         self.btn_main = Button(
             text="Testni boshlash",
             size_hint_y=None,
@@ -191,6 +229,24 @@ class OfflineQuizLayout(BoxLayout):
         )
         self.add_widget(self.btn_main)
 
+        self.apply_font_size()
+
+    def change_font_size(self, delta: int) -> None:
+        self.base_font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, self.base_font_size + delta))
+        self.apply_font_size()
+
+    def apply_font_size(self) -> None:
+        fs = self.base_font_size
+        self.lbl_question.font_size = sp(fs + 2)
+        self.lbl_status.font_size = sp(max(fs - 2, 11))
+        self.lbl_timer.font_size = sp(fs)
+        self.lbl_feedback.font_size = sp(max(fs - 1, 12))
+        self.lbl_feedback.height = max(64, int(fs * 3.8))
+        self.btn_main.font_size = sp(fs + 1)
+
+        for btn in self.option_buttons:
+            btn.font_size = sp(fs)
+
     def _get_start_dir(self) -> str:
         for candidate in ("/storage/emulated/0/Download", "/sdcard/Download", "/storage/emulated/0", "/sdcard"):
             if os.path.exists(candidate):
@@ -199,7 +255,8 @@ class OfflineQuizLayout(BoxLayout):
 
     def show_message(self, title: str, text: str) -> None:
         box = BoxLayout(orientation="vertical", padding=10, spacing=10)
-        lbl = Label(text=text)
+        lbl = Label(text=text, font_size=sp(self.base_font_size))
+        lbl.bind(width=lambda inst, w: setattr(inst, "text_size", (w - 20, None)))
         btn = Button(text="OK", size_hint_y=None, height=44)
         popup = Popup(title=title, content=box, size_hint=(0.85, 0.45))
         btn.bind(on_press=popup.dismiss)
@@ -236,7 +293,6 @@ class OfflineQuizLayout(BoxLayout):
         popup.open()
 
     def _open_android_picker(self) -> None:
-        # Android tizimining fayl tanlash oynasi: hech qanday ruxsat talab qilmaydi
         from android import mActivity
         from jnius import autoclass
 
@@ -247,11 +303,9 @@ class OfflineQuizLayout(BoxLayout):
         mActivity.startActivityForResult(intent, PICK_FILE_REQUEST)
 
     def _on_activity_result(self, request_code, result_code, intent) -> None:
-        # -1 = Activity.RESULT_OK
         if request_code != PICK_FILE_REQUEST or result_code != -1 or intent is None:
             return
         uri = intent.getData()
-        # Natija boshqa oqimda keladi, interfeys esa Kivy oqimida yangilanishi kerak
         Clock.schedule_once(lambda _dt: self._load_android_uri(uri))
 
     def _load_android_uri(self, uri) -> None:
@@ -306,7 +360,7 @@ class OfflineQuizLayout(BoxLayout):
     def open_settings(self, _instance) -> None:
         content = BoxLayout(orientation="vertical", padding=12, spacing=12)
 
-        content.add_widget(Label(text="Har bir savol vaqti (10s - 10m):", size_hint_y=None, height=30))
+        content.add_widget(Label(text="Har bir savol vaqti (10s - 10m):", size_hint_y=None, height=28))
         spinner = Spinner(
             text=self.selected_time_label,
             values=[label for label, _ in TIME_PRESETS],
@@ -314,6 +368,24 @@ class OfflineQuizLayout(BoxLayout):
             height=44,
         )
         content.add_widget(spinner)
+
+        # Shrift o'lchamini sozlash slayderi
+        lbl_font = Label(
+            text=f"Yozuv o'lchami: {self.base_font_size} sp",
+            size_hint_y=None,
+            height=28,
+        )
+        slider_font = Slider(
+            min=MIN_FONT_SIZE,
+            max=MAX_FONT_SIZE,
+            value=self.base_font_size,
+            step=1,
+            size_hint_y=None,
+            height=36,
+        )
+        slider_font.bind(value=lambda _s, val: setattr(lbl_font, "text", f"Yozuv o'lchami: {int(val)} sp"))
+        content.add_widget(lbl_font)
+        content.add_widget(slider_font)
 
         shuffle_row = BoxLayout(size_hint_y=None, height=40, spacing=8)
         chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=40)
@@ -324,11 +396,13 @@ class OfflineQuizLayout(BoxLayout):
         btn_save = Button(text="Saqlash", size_hint_y=None, height=46)
         content.add_widget(btn_save)
 
-        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.85, 0.55))
+        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.88, 0.68))
 
         def _save(_btn):
             self.selected_time_label = spinner.text
             self.shuffle_enabled = chk_shuffle.active
+            self.base_font_size = int(slider_font.value)
+            self.apply_font_size()
             if self.source_questions:
                 self.lbl_status.text = (
                     f"Savollar: {len(self.source_questions)} ta | Vaqt: {self.selected_time_label}"
@@ -374,18 +448,32 @@ class OfflineQuizLayout(BoxLayout):
         self.answered_current = False
         self.lbl_status.text = f"Savol {num}/{total} | To'g'ri: {self.correct_count}"
         self.lbl_question.text = q.question
+        self.q_scroll.scroll_y = 1.0
         self.lbl_feedback.text = ""
         self.btn_main.disabled = True
         self.btn_main.text = "Keyingi savol"
 
         self.options_box.clear_widgets()
+        self.option_buttons = []
+
         for idx, opt_text in enumerate(q.options):
             btn = Button(
                 text=opt_text,
+                font_size=sp(self.base_font_size),
+                background_color=COLOR_DEFAULT,
+                disabled_color=(1, 1, 1, 1),
+                halign="left",
+                valign="middle",
+                padding=(14, 10),
                 size_hint_y=None,
-                height=52,
                 on_press=lambda _b, chosen=idx: self.choose_answer(chosen),
             )
+            # Matn tugma kengligiga moslashib, balandligi avtomatik o'sishi uchun
+            btn.bind(
+                width=lambda inst, w: setattr(inst, "text_size", (max(w - 28, 50), None)),
+                texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 24, 52)),
+            )
+            self.option_buttons.append(btn)
             self.options_box.add_widget(btn)
 
         self.remaining_seconds = TIME_MAP[self.selected_time_label]
@@ -414,6 +502,14 @@ class OfflineQuizLayout(BoxLayout):
         is_correct = chosen_idx == q.correct_index
         if is_correct:
             self.correct_count += 1
+
+        # Tugmalarni bo'yash va qayta bosishni bloklash
+        for idx, btn in enumerate(self.option_buttons):
+            btn.disabled = True
+            if idx == q.correct_index:
+                btn.background_color = COLOR_CORRECT  # To'g'ri javob yashil
+            elif idx == chosen_idx:
+                btn.background_color = COLOR_WRONG    # Noto'g'ri tanlov qizil
 
         chosen_label = (
             q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
@@ -446,6 +542,7 @@ class OfflineQuizLayout(BoxLayout):
         self.btn_load.disabled = False
         self.btn_settings.disabled = False
         self.options_box.clear_widgets()
+        self.option_buttons = []
 
         answered = len(self.history_lines)
         total = len(self.questions)
@@ -486,14 +583,12 @@ class OfflineQuizLayout(BoxLayout):
         from android import mActivity
         from jnius import autoclass
 
-        # Android 10 dan past: ilovaning o'z papkasiga yoziladi
         if autoclass("android.os.Build$VERSION").SDK_INT < 29:
             full_path = os.path.join(mActivity.getExternalFilesDir(None).getAbsolutePath(), fname)
             with open(full_path, "w", encoding="utf-8") as f:
                 f.write(text)
             return full_path
 
-        # Android 10+: "Download" papkasiga MediaStore orqali yoziladi
         ContentValues = autoclass("android.content.ContentValues")
         Downloads = autoclass("android.provider.MediaStore$Downloads")
         values = ContentValues()
