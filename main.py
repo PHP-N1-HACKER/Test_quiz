@@ -39,6 +39,7 @@ TIME_PRESETS = [
 ]
 TIME_MAP = dict(TIME_PRESETS)
 PICK_FILE_REQUEST = 1001
+MIN_QUIZ_QUESTIONS = 30
 
 # Past ochiq ko'k fon va ranglar (RGBA)
 COLOR_PASTEL_BLUE = (0.73, 0.87, 0.98, 1.0)
@@ -173,7 +174,8 @@ class OfflineQuizController(BoxLayout):
         self.nav_buttons: List[Button] = []
 
         self.selected_time_label = "30s"
-        self.shuffle_enabled = False
+        self.shuffle_enabled = True
+        self.question_limit: Optional[int] = None
         self.base_font_size = DEFAULT_FONT_SIZE
         self.mode: str = "menu"
 
@@ -191,7 +193,129 @@ class OfflineQuizController(BoxLayout):
 
         self._build_menu_view()
         self._build_quiz_view()
+        self._load_cached_data()
         self.show_main_menu()
+
+    def _get_storage_dir(self) -> str:
+        app = App.get_running_app()
+        if app is not None and getattr(app, "user_data_dir", None):
+            os.makedirs(app.user_data_dir, exist_ok=True)
+            return app.user_data_dir
+        if platform == "android":
+            try:
+                from android import mActivity
+
+                ext_dir = mActivity.getExternalFilesDir(None)
+                if ext_dir is not None:
+                    path = ext_dir.getAbsolutePath()
+                    os.makedirs(path, exist_ok=True)
+                    return path
+            except Exception:
+                pass
+        return os.getcwd()
+
+    def _cache_file_path(self) -> str:
+        return os.path.join(self._get_storage_dir(), "cached_questions.json")
+
+    def _prefs_file_path(self) -> str:
+        return os.path.join(self._get_storage_dir(), "quiz_prefs.json")
+
+    def _get_min_selectable_count(self, total_available: int) -> int:
+        if total_available <= 0:
+            return 0
+        return min(MIN_QUIZ_QUESTIONS, total_available)
+
+    def _normalize_question_limit(self) -> int:
+        total = len(self.source_questions)
+        if total == 0:
+            return 0
+        min_q = self._get_min_selectable_count(total)
+        if self.question_limit is None:
+            return total
+        return max(min_q, min(total, int(self.question_limit)))
+
+    def _save_preferences(self) -> None:
+        try:
+            prefs = {
+                "selected_time_label": self.selected_time_label,
+                "shuffle_enabled": self.shuffle_enabled,
+                "question_limit": self.question_limit,
+                "base_font_size": self.base_font_size,
+            }
+            with open(self._prefs_file_path(), "w", encoding="utf-8") as f:
+                json.dump(prefs, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def _save_questions_to_memory(self) -> None:
+        try:
+            payload = {
+                "file_name": self.loaded_file_name,
+                "questions": [
+                    {
+                        "question": q.question,
+                        "options": q.options,
+                        "correct": q.correct_index,
+                        "explanation": q.explanation,
+                    }
+                    for q in self.source_questions
+                ],
+            }
+            with open(self._cache_file_path(), "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            self._save_preferences()
+        except Exception:
+            pass
+
+    def _load_cached_data(self) -> None:
+        try:
+            prefs_path = self._prefs_file_path()
+            if os.path.exists(prefs_path):
+                with open(prefs_path, "r", encoding="utf-8") as f:
+                    prefs = json.load(f)
+                t_label = prefs.get("selected_time_label")
+                if t_label in TIME_MAP:
+                    self.selected_time_label = t_label
+                if isinstance(prefs.get("shuffle_enabled"), bool):
+                    self.shuffle_enabled = prefs["shuffle_enabled"]
+                q_lim = prefs.get("question_limit")
+                if isinstance(q_lim, int) and q_lim > 0:
+                    self.question_limit = q_lim
+                f_size = prefs.get("base_font_size")
+                if isinstance(f_size, int) and MIN_FONT_SIZE <= f_size <= MAX_FONT_SIZE:
+                    self.base_font_size = f_size
+        except Exception:
+            pass
+
+        try:
+            cache_path = self._cache_file_path()
+            if os.path.exists(cache_path):
+                with open(cache_path, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+                raw_questions = payload.get("questions", [])
+                questions = parse_json_questions(json.dumps(raw_questions, ensure_ascii=False))
+                if questions:
+                    self.source_questions = questions
+                    self.loaded_file_name = str(payload.get("file_name") or "Xotiradagi testlar")
+                    if self.question_limit is None:
+                        self.question_limit = len(questions)
+                    else:
+                        self.question_limit = self._normalize_question_limit()
+        except Exception:
+            pass
+
+    def clear_stored_cache(self, _instance) -> None:
+        for path in (self._cache_file_path(), self._prefs_file_path()):
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except Exception:
+                pass
+        self.source_questions = []
+        self.loaded_file_name = ""
+        self.question_limit = None
+        self._refresh_menu_status()
+        self.show_message("Tozalandi", "Xotiradagi saqlangan test fayli o'chirildi.")
 
     def _update_bg_rect(self, *_args) -> None:
         self._bg_rect.pos = self.pos
@@ -215,7 +339,14 @@ class OfflineQuizController(BoxLayout):
     def _build_menu_view(self) -> None:
         self.menu_view = BoxLayout(orientation="vertical", spacing=dp(12))
 
-        help_bar = BoxLayout(size_hint_y=None, height=dp(42))
+        help_bar = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(8))
+        self.btn_clear_cache = self._style_button(
+            Button(text="Xotirani tozalash", size_hint_x=None, width=dp(140), on_press=self.clear_stored_cache),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-2,
+        )
+        help_bar.add_widget(self.btn_clear_cache)
         help_bar.add_widget(BoxLayout())
         self.btn_help = self._style_button(
             Button(text="Yordam", size_hint_x=None, width=dp(100), on_press=self.open_help),
@@ -226,7 +357,7 @@ class OfflineQuizController(BoxLayout):
         help_bar.add_widget(self.btn_help)
         self.menu_view.add_widget(help_bar)
 
-        header_box = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(105), spacing=dp(4))
+        header_box = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(120), spacing=dp(4))
         self.lbl_menu_title = Label(
             text="BOSH MENYU",
             color=COLOR_TEXT_DARK,
@@ -281,10 +412,8 @@ class OfflineQuizController(BoxLayout):
         self.menu_view.add_widget(menu_bottom)
 
     def _build_quiz_view(self) -> None:
-        # Ustma-ust tushmasligi uchun barcha qismlar aniq vertikal tartibda joylashtiriladi
         self.quiz_view = BoxLayout(orientation="vertical", spacing=dp(6))
 
-        # 1. Yuqori boshqaruv paneli (Testlar soni, joriy test, taymer va Sozlamalar)
         top_panel = BoxLayout(
             orientation="vertical",
             size_hint_y=None,
@@ -343,7 +472,6 @@ class OfflineQuizController(BoxLayout):
         top_panel.add_widget(top_row2)
         self.quiz_view.add_widget(top_panel)
 
-        # 2. Barcha test raqamlari ketma-ketligi (bosib istalgan savolga o'tish uchun)
         nav_wrapper = BoxLayout(size_hint_y=None, height=dp(44), padding=[dp(4), dp(3)])
         with nav_wrapper.canvas.before:
             Color(*COLOR_NAV_BAR)
@@ -368,7 +496,6 @@ class OfflineQuizController(BoxLayout):
         nav_wrapper.add_widget(self.nav_scroll)
         self.quiz_view.add_widget(nav_wrapper)
 
-        # 3. Joriy savol matni (o'z ScrollView maydonida, ustma-ust tushmaydi)
         self.q_scroll = ScrollView(
             size_hint_y=None,
             height=dp(96),
@@ -392,7 +519,6 @@ class OfflineQuizController(BoxLayout):
         self.q_scroll.add_widget(self.lbl_question)
         self.quiz_view.add_widget(self.q_scroll)
 
-        # 4. Javob variantlari (asosiy bo'sh joyni egallaydi, ichida aylantiriladi)
         self.scroll = ScrollView(
             size_hint_y=1,
             do_scroll_x=False,
@@ -409,7 +535,6 @@ class OfflineQuizController(BoxLayout):
         self.scroll.add_widget(self.options_box)
         self.quiz_view.add_widget(self.scroll)
 
-        # 5. Javob xabari / izoh + Keyingi savol tugmasi
         self.lbl_feedback = Label(
             text="",
             color=COLOR_TEXT_DARK,
@@ -429,7 +554,6 @@ class OfflineQuizController(BoxLayout):
         )
         self.quiz_view.add_widget(self.btn_next)
 
-        # 6. Pastki panel: Testni to'xtatish va Chiqish
         bottom_bar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
         self.btn_stop = self._style_button(
             Button(text="Testni to'xtatish", on_press=self.stop_quiz),
@@ -465,15 +589,20 @@ class OfflineQuizController(BoxLayout):
         self.apply_font_size()
 
     def _refresh_menu_status(self) -> None:
-        if self.source_questions:
+        total = len(self.source_questions)
+        if total > 0:
+            active_count = self._normalize_question_limit()
+            order_mode = "Aralash" if self.shuffle_enabled else "Ketma-ket"
             self.lbl_menu_info.text = (
-                f"Fayl: {self.loaded_file_name}\n"
-                f"Jami testlar: {len(self.source_questions)} ta | Vaqt: {self.selected_time_label}"
+                f"Fayl: {self.loaded_file_name} (xotirada)\n"
+                f"Jami: {total} ta | Tanlangan: {active_count} ta | Tartib: {order_mode} | Vaqt: {self.selected_time_label}"
             )
             self.btn_start.disabled = False
+            self.btn_clear_cache.disabled = False
         else:
             self.lbl_menu_info.text = "Test ishlash uchun 'Fayl yuklash' orqali .json yoki .txt fayl tanlang."
             self.btn_start.disabled = True
+            self.btn_clear_cache.disabled = True
 
     def change_font_size(self, delta: int) -> None:
         self.base_font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, self.base_font_size + delta))
@@ -490,6 +619,7 @@ class OfflineQuizController(BoxLayout):
         self.lbl_feedback.font_size = sp(max(fs - 1, 12))
         self.lbl_feedback.height = max(dp(36), sp(fs * 2.1))
 
+        self._style_button(self.btn_clear_cache, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -2)
         self._style_button(self.btn_help, COLOR_CARD_BLUE, COLOR_TEXT_DARK, -1)
         self._style_button(self.btn_menu_settings, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -1)
         self._style_button(self.btn_start, COLOR_BTN_PRIMARY, COLOR_TEXT_LIGHT, 3)
@@ -535,10 +665,7 @@ class OfflineQuizController(BoxLayout):
                 fg = COLOR_TEXT_DARK
 
             self._style_button(btn, bg_color=bg, text_color=fg, font_scale=-2)
-            if is_current:
-                btn.bold = True
-            else:
-                btn.bold = False
+            btn.bold = is_current
 
         if 0 <= self.current_index < len(self.nav_buttons):
             Clock.schedule_once(lambda _dt: self._scroll_nav_to_current(), 0.05)
@@ -558,10 +685,10 @@ class OfflineQuizController(BoxLayout):
 
     def open_help(self, _instance) -> None:
         help_text = (
-            "1. Bosh menyuda 'Fayl yuklash' orqali .json yoki .txt test faylini tanlang.\n"
-            "2. 'Sozlamalar' bo'limidan har bir savol vaqtini, aralashtirishni va harf o'lchamini (A- / A+) sozlang.\n"
+            "1. Bosh menyuda 'Fayl yuklash' orqali .json yoki .txt test faylini tanlang. Fayl xotirada saqlanadi.\n"
+            "2. 'Sozlamalar' bo'limidan yechiladigan testlar sonini (eng kami 30 ta), taxminiy aralash tartibni, vaqtni va harf o'lchamini (A- / A+) sozlang.\n"
             "3. 'Start' tugmasi bilan testni boshlang.\n"
-            "4. Yuqoridagi raqamlar ketma-ketligi orqali istalgan savolga o'tishingiz mumkin (yashil — to'g'ri, qizil — xato).\n"
+            "4. Yuqoridagi raqamlar orqali istalgan savolga o'tishingiz mumkin (yashil — to'g'ri, qizil — xato).\n"
             "5. 'Testni to'xtatish' natijani saqlab bosh menyuga qaytaradi, 'Chiqish' esa dasturni yopadi."
         )
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
@@ -711,13 +838,18 @@ class OfflineQuizController(BoxLayout):
 
             self.source_questions = questions
             self.loaded_file_name = name
+            self.question_limit = self._get_min_selectable_count(len(questions)) if len(questions) >= MIN_QUIZ_QUESTIONS else len(questions)
+            self._save_questions_to_memory()
             self._refresh_menu_status()
-            self.show_message("Tayyor", f"Fayl yuklandi: {name}\nJami testlar: {len(questions)} ta.")
+            self.show_message(
+                "Tayyor",
+                f"Fayl yuklandi va xotiraga saqlandi: {name}\nJami testlar: {len(questions)} ta.",
+            )
         except Exception as exc:
             self.show_message("Xatolik", str(exc))
 
     def open_settings(self, _instance) -> None:
-        content = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        content = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         with content.canvas.before:
             Color(*COLOR_PASTEL_BLUE)
             rect = Rectangle(pos=content.pos, size=content.size)
@@ -726,17 +858,69 @@ class OfflineQuizController(BoxLayout):
             size=lambda inst, s: setattr(rect, "size", s),
         )
 
-        lbl_time = Label(text="Har bir savol vaqti (10s - 10m):", color=COLOR_TEXT_DARK, size_hint_y=None, height=dp(26))
+        # 1. Har bir savol vaqti
+        lbl_time = Label(text="Har bir savol vaqti (10s - 10m):", color=COLOR_TEXT_DARK, size_hint_y=None, height=dp(24))
         spinner = Spinner(
             text=self.selected_time_label,
             values=[label for label, _ in TIME_PRESETS],
             size_hint_y=None,
-            height=dp(42),
+            height=dp(38),
         )
         content.add_widget(lbl_time)
         content.add_widget(spinner)
 
-        font_header = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
+        # 2. Yechiladigan testlar soni (eng kami 30 ta)
+        total_avail = len(self.source_questions)
+        min_q = self._get_min_selectable_count(total_avail)
+        current_lim = self._normalize_question_limit() if total_avail > 0 else 0
+
+        count_header = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+        lbl_count = Label(
+            text=f"Testlar soni: {current_lim} / {total_avail} (min: {min_q})",
+            color=COLOR_TEXT_DARK,
+            halign="left",
+            valign="middle",
+        )
+        lbl_count.bind(size=lbl_count.setter("text_size"))
+        btn_q_minus = self._style_button(
+            Button(text="-", size_hint_x=None, width=dp(42), disabled=total_avail <= min_q),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+        )
+        btn_q_plus = self._style_button(
+            Button(text="+", size_hint_x=None, width=dp(42), disabled=total_avail <= min_q),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+        )
+        count_header.add_widget(lbl_count)
+        count_header.add_widget(btn_q_minus)
+        count_header.add_widget(btn_q_plus)
+        content.add_widget(count_header)
+
+        slider_count = Slider(
+            min=max(min_q, 1),
+            max=max(total_avail, 1),
+            value=max(current_lim, 1),
+            step=1,
+            disabled=total_avail <= 1,
+            size_hint_y=None,
+            height=dp(30),
+        )
+
+        def _sync_count(new_val: int):
+            if total_avail == 0:
+                return
+            clamped = max(min_q, min(total_avail, int(new_val)))
+            slider_count.value = clamped
+            lbl_count.text = f"Testlar soni: {clamped} / {total_avail} (min: {min_q})"
+
+        slider_count.bind(value=lambda _s, val: _sync_count(val))
+        btn_q_minus.bind(on_press=lambda _b: _sync_count(slider_count.value - 5))
+        btn_q_plus.bind(on_press=lambda _b: _sync_count(slider_count.value + 5))
+        content.add_widget(slider_count)
+
+        # 3. Harf o'lchami (A- / A+)
+        font_header = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
         lbl_font = Label(
             text=f"Harf o'lchami: {self.base_font_size} sp",
             color=COLOR_TEXT_DARK,
@@ -744,14 +928,13 @@ class OfflineQuizController(BoxLayout):
             valign="middle",
         )
         lbl_font.bind(size=lbl_font.setter("text_size"))
-
         btn_a_minus = self._style_button(
-            Button(text="A-", size_hint_x=None, width=dp(48)),
+            Button(text="A-", size_hint_x=None, width=dp(44)),
             bg_color=COLOR_BTN_DEFAULT,
             text_color=COLOR_TEXT_DARK,
         )
         btn_a_plus = self._style_button(
-            Button(text="A+", size_hint_x=None, width=dp(48)),
+            Button(text="A+", size_hint_x=None, width=dp(44)),
             bg_color=COLOR_BTN_DEFAULT,
             text_color=COLOR_TEXT_DARK,
         )
@@ -766,40 +949,49 @@ class OfflineQuizController(BoxLayout):
             value=self.base_font_size,
             step=1,
             size_hint_y=None,
-            height=dp(34),
+            height=dp(30),
         )
 
-        def _sync_font_label(new_val: int):
+        def _sync_font(new_val: int):
             clamped = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(new_val)))
             slider_font.value = clamped
             lbl_font.text = f"Harf o'lchami: {clamped} sp"
 
-        slider_font.bind(value=lambda _s, val: _sync_font_label(val))
-        btn_a_minus.bind(on_press=lambda _b: _sync_font_label(slider_font.value - 2))
-        btn_a_plus.bind(on_press=lambda _b: _sync_font_label(slider_font.value + 2))
+        slider_font.bind(value=lambda _s, val: _sync_font(val))
+        btn_a_minus.bind(on_press=lambda _b: _sync_font(slider_font.value - 2))
+        btn_a_plus.bind(on_press=lambda _b: _sync_font(slider_font.value + 2))
         content.add_widget(slider_font)
 
-        shuffle_row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
-        chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=dp(40))
-        lbl_shuffle = Label(text="Savollarni aralashtirish", color=COLOR_TEXT_DARK, halign="left", valign="middle")
+        # 4. Taxminiy aralash tartibda berish
+        shuffle_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+        chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=dp(38))
+        lbl_shuffle = Label(
+            text="Taxminiy aralash tartibda berish",
+            color=COLOR_TEXT_DARK,
+            halign="left",
+            valign="middle",
+        )
         lbl_shuffle.bind(size=lbl_shuffle.setter("text_size"))
         shuffle_row.add_widget(chk_shuffle)
         shuffle_row.add_widget(lbl_shuffle)
         content.add_widget(shuffle_row)
 
         btn_save = self._style_button(
-            Button(text="Saqlash", size_hint_y=None, height=dp(46)),
+            Button(text="Saqlash", size_hint_y=None, height=dp(44)),
             bg_color=COLOR_BTN_PRIMARY,
             text_color=COLOR_TEXT_LIGHT,
         )
         content.add_widget(btn_save)
 
-        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.90, 0.72))
+        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.92, 0.84))
 
         def _save(_btn):
             self.selected_time_label = spinner.text
             self.shuffle_enabled = chk_shuffle.active
             self.base_font_size = int(slider_font.value)
+            if total_avail > 0:
+                self.question_limit = int(slider_count.value)
+            self._save_preferences()
             self.apply_font_size()
             if self.mode == "menu":
                 self._refresh_menu_status()
@@ -808,13 +1000,47 @@ class OfflineQuizController(BoxLayout):
         btn_save.bind(on_press=_save)
         popup.open()
 
+    def _build_session_questions(self) -> List[QuestionItem]:
+        pool = list(self.source_questions)
+        if not pool:
+            return []
+
+        if self.shuffle_enabled:
+            random.shuffle(pool)
+
+        limit = self._normalize_question_limit()
+        selected = pool[:limit]
+
+        prepared: List[QuestionItem] = []
+        for q in selected:
+            if self.shuffle_enabled:
+                indexed_opts = list(enumerate(q.options))
+                random.shuffle(indexed_opts)
+                new_options = [opt for _, opt in indexed_opts]
+                new_correct = next(i for i, (orig_i, _) in enumerate(indexed_opts) if orig_i == q.correct_index)
+                prepared.append(
+                    QuestionItem(
+                        question=q.question,
+                        options=new_options,
+                        correct_index=new_correct,
+                        explanation=q.explanation,
+                    )
+                )
+            else:
+                prepared.append(
+                    QuestionItem(
+                        question=q.question,
+                        options=list(q.options),
+                        correct_index=q.correct_index,
+                        explanation=q.explanation,
+                    )
+                )
+        return prepared
+
     def start_quiz(self) -> None:
         if not self.source_questions:
             return
-        self.questions = list(self.source_questions)
-        if self.shuffle_enabled:
-            random.shuffle(self.questions)
-
+        self.questions = self._build_session_questions()
         self.current_index = 0
         self.answered_map = {}
         self.show_quiz_screen()
@@ -965,14 +1191,14 @@ class OfflineQuizController(BoxLayout):
 
         message = summary
         if answered > 0:
-            saved_path = self._save_result_file(summary, correct_total)
+            saved_path = self._save_result_file(summary)
             if saved_path:
                 message += f"\nNatija saqlandi: {saved_path}"
 
         self.show_main_menu()
         self.show_message("Natija", message)
 
-    def _save_result_file(self, summary: str, correct_total: int) -> Optional[str]:
+    def _save_result_file(self, summary: str) -> Optional[str]:
         try:
             fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
             history_lines: List[str] = []
