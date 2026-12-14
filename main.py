@@ -809,4 +809,125 @@ class OfflineQuizController(BoxLayout):
 
         q = self.questions[self.current_index]
         is_correct = chosen_idx == q.correct_index
-        if is_correct
+        if is_correct:
+            self.correct_count += 1
+
+        # To'g'ri javob yashil, noto'g'ri tanlov qizil bo'ladi
+        for idx, btn in enumerate(self.option_buttons):
+            if idx == q.correct_index:
+                btn.background_color = COLOR_CORRECT
+                btn.color = COLOR_TEXT_LIGHT
+            elif idx == chosen_idx:
+                btn.background_color = COLOR_WRONG
+                btn.color = COLOR_TEXT_LIGHT
+
+        chosen_label = (
+            q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
+        )
+        correct_label = q.options[q.correct_index]
+        mark = "TO'G'RI" if is_correct else "XATO"
+
+        feedback = "To'g'ri!" if is_correct else ("Vaqt tugadi!" if chosen_idx < 0 else "Xato!")
+        if q.explanation:
+            feedback += f" Izoh: {q.explanation}"
+        self.lbl_feedback.text = feedback
+        self.lbl_score.text = f"To'g'ri: {self.correct_count}"
+
+        self.history_lines.append(
+            f"{self.current_index + 1}. [{mark}] {q.question}\n"
+            f"   Tanlov: {chosen_label} | To'g'ri: {correct_label}"
+        )
+        self.last_qa_summary = (
+            f"{self._shorten(q.question)}\n"
+            f"Javobingiz: {self._shorten(chosen_label)} ({mark})\n"
+            f"To'g'ri javob: {self._shorten(correct_label)}"
+        )
+        self.btn_next.disabled = False
+
+    @staticmethod
+    def _shorten(text: str, limit: int = 60) -> str:
+        return text if len(text) <= limit else text[: limit - 3] + "..."
+
+    def on_next_button(self, _instance) -> None:
+        if not self.answered_current:
+            return
+        self.current_index += 1
+        self.show_question()
+
+    def stop_quiz(self, _instance) -> None:
+        self.finish_quiz(stopped_early=True)
+
+    def finish_quiz(self, stopped_early: bool) -> None:
+        self._cancel_timer()
+
+        answered = len(self.history_lines)
+        total = len(self.questions)
+        denom = answered if stopped_early else total
+        percent = round((self.correct_count / denom) * 100) if denom else 0
+
+        status_word = "To'xtatildi" if stopped_early else "Yakunlandi"
+        summary = (
+            f"Holat: {status_word}\n"
+            f"Javob berilgan: {answered}/{total}\n"
+            f"To'g'ri javoblar: {self.correct_count}/{denom} ({percent}%)"
+        )
+
+        message = summary
+        if answered > 0:
+            saved_path = self._save_result_file(summary)
+            if saved_path:
+                message += f"\nNatija saqlandi: {saved_path}"
+
+        self.show_main_menu()
+        self.show_message("Natija", message)
+
+    def _save_result_file(self, summary: str) -> Optional[str]:
+        try:
+            fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+            text = summary + "\n\n" + "\n\n".join(self.history_lines)
+            if platform == "android":
+                return self._save_android(fname, text)
+            full_path = os.path.join(self._get_start_dir(), fname)
+            with open(full_path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return full_path
+        except Exception:
+            return None
+
+    def _save_android(self, fname: str, text: str) -> str:
+        from android import mActivity
+        from jnius import autoclass
+
+        # Android 10 dan past: ilovaning o'z papkasiga yoziladi
+        if autoclass("android.os.Build$VERSION").SDK_INT < 29:
+            full_path = os.path.join(mActivity.getExternalFilesDir(None).getAbsolutePath(), fname)
+            with open(full_path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return full_path
+
+        # Android 10+: "Download" papkasiga MediaStore orqali yoziladi
+        ContentValues = autoclass("android.content.ContentValues")
+        Downloads = autoclass("android.provider.MediaStore$Downloads")
+        values = ContentValues()
+        values.put("_display_name", fname)
+        values.put("mime_type", "text/plain")
+        resolver = mActivity.getContentResolver()
+        uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
+        fd = resolver.openFileDescriptor(uri, "w").detachFd()
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        return f"Download/{fname}"
+
+    def exit_app(self, _instance) -> None:
+        self._cancel_timer()
+        App.get_running_app().stop()
+
+
+class OfflineQuizApp(App):
+    def build(self):
+        self.title = "Offline Quiz"
+        return OfflineQuizController()
+
+
+if __name__ == "__main__":
+    OfflineQuizApp().run()
