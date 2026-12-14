@@ -40,16 +40,19 @@ TIME_PRESETS = [
 TIME_MAP = dict(TIME_PRESETS)
 PICK_FILE_REQUEST = 1001
 
-# Orqa fon va tugma ranglari (RGBA)
-COLOR_BG_BLUE = (0.07, 0.24, 0.52, 1.0)      # Asosiy ko'k orqa fon
-COLOR_DEFAULT = (0.93, 0.97, 1.0, 1.0)      # Oddiy variant tugmasi (och ko'kish-oq)
-COLOR_CORRECT = (0.15, 0.78, 0.35, 1.0)     # To'g'ri javob (yorqin yashil)
-COLOR_WRONG = (0.92, 0.24, 0.24, 1.0)       # Noto'g'ri javob (yorqin qizil)
-COLOR_TEXT_DARK = (0.07, 0.12, 0.22, 1.0)   # Variant matni rangi
-COLOR_TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)     # Oq matn
+# Past ochiq ko'k fon va ranglar (RGBA)
+COLOR_PASTEL_BLUE = (0.73, 0.87, 0.98, 1.0)    # Past ochiq ko'k orqa fon
+COLOR_CARD_BLUE = (0.62, 0.81, 0.96, 1.0)      # Panel / oldingi savol bloki rangi
+COLOR_BTN_DEFAULT = (0.96, 0.98, 1.0, 1.0)     # Oddiy tugma rangi
+COLOR_BTN_PRIMARY = (0.20, 0.52, 0.85, 1.0)    # Asosiy (Start) tugma rangi
+COLOR_BTN_DANGER = (0.85, 0.30, 0.30, 1.0)     # To'xtatish / Chiqish tugma rangi
+COLOR_CORRECT = (0.15, 0.75, 0.35, 1.0)        # To'g'ri javob (yashil)
+COLOR_WRONG = (0.90, 0.24, 0.24, 1.0)          # Noto'g'ri javob (qizil)
+COLOR_TEXT_DARK = (0.06, 0.13, 0.24, 1.0)      # To'q matn rangi
+COLOR_TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)        # Oq matn rangi
 
 MIN_FONT_SIZE = 12
-MAX_FONT_SIZE = 32
+MAX_FONT_SIZE = 30
 DEFAULT_FONT_SIZE = 16
 
 
@@ -140,18 +143,18 @@ def parse_txt_questions(raw_text: str) -> List[QuestionItem]:
     return result
 
 
-class OfflineQuizLayout(BoxLayout):
+class OfflineQuizController(BoxLayout):
     def __init__(self, **kwargs):
-        super().__init__(orientation="vertical", padding=12, spacing=10, **kwargs)
+        super().__init__(orientation="vertical", **kwargs)
 
-        # Orqa fonni ko'k rangga bo'yash
-        Window.clearcolor = COLOR_BG_BLUE
+        Window.clearcolor = COLOR_PASTEL_BLUE
         with self.canvas.before:
-            self._bg_color = Color(*COLOR_BG_BLUE)
+            self._bg_color = Color(*COLOR_PASTEL_BLUE)
             self._bg_rect = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg_rect, size=self._update_bg_rect)
 
         self.source_questions: List[QuestionItem] = []
+        self.loaded_file_name: str = ""
         self.questions: List[QuestionItem] = []
         self.current_index: int = 0
         self.correct_count: int = 0
@@ -159,111 +162,281 @@ class OfflineQuizLayout(BoxLayout):
         self.timer_event = None
         self.answered_current: bool = False
         self.history_lines: List[str] = []
+        self.last_qa_summary: Optional[str] = None
         self.option_buttons: List[Button] = []
 
         self.selected_time_label = "30s"
         self.shuffle_enabled = False
         self.base_font_size = DEFAULT_FONT_SIZE
+        self.mode: str = "menu"  # "menu" yoki "quiz"
 
         if platform == "android":
             from android import activity
 
             activity.bind(on_activity_result=self._on_activity_result)
 
-        # Yuqori tugmalar paneli + Shrift o'lchami tugmalari (A- / A+)
-        top_bar = BoxLayout(size_hint_y=None, height=48, spacing=6)
-        self.btn_load = Button(text="Fayl", on_press=self.open_file_chooser)
-        self.btn_settings = Button(text="Sozlama", on_press=self.open_settings)
-        self.btn_font_down = Button(
-            text="A-",
-            size_hint_x=None,
-            width=46,
-            on_press=lambda _b: self.change_font_size(-2),
-        )
-        self.btn_font_up = Button(
-            text="A+",
-            size_hint_x=None,
-            width=46,
-            on_press=lambda _b: self.change_font_size(2),
-        )
-        self.btn_stop = Button(text="To'xtatish", disabled=True, on_press=self.stop_quiz)
+        self.root_container = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        self.add_widget(self.root_container)
 
-        top_bar.add_widget(self.btn_load)
-        top_bar.add_widget(self.btn_settings)
-        top_bar.add_widget(self.btn_font_down)
-        top_bar.add_widget(self.btn_font_up)
-        top_bar.add_widget(self.btn_stop)
-        self.add_widget(top_bar)
+        self._build_menu_view()
+        self._build_quiz_view()
+        self.show_main_menu()
 
-        # Holat va taymer qatori
-        status_bar = BoxLayout(size_hint_y=None, height=36, spacing=8)
-        self.lbl_status = Label(
-            text="Savollar yuklanmagan",
-            color=COLOR_TEXT_LIGHT,
+    def _update_bg_rect(self, *_args) -> None:
+        self._bg_rect.pos = self.pos
+        self._bg_rect.size = self.size
+
+    def _style_button(
+        self,
+        btn: Button,
+        bg_color=COLOR_BTN_DEFAULT,
+        text_color=COLOR_TEXT_DARK,
+        font_scale: int = 0,
+    ) -> Button:
+        btn.background_normal = ""
+        btn.background_down = ""
+        btn.background_color = bg_color
+        btn.color = text_color
+        btn.disabled_color = text_color
+        btn.font_size = sp(max(MIN_FONT_SIZE, self.base_font_size + font_scale))
+        return btn
+
+    def _build_menu_view(self) -> None:
+        self.menu_view = BoxLayout(orientation="vertical", spacing=14)
+
+        # Yuqori qismda Yordam tugmasi
+        help_bar = BoxLayout(size_hint_y=None, height=44)
+        help_bar.add_widget(BoxLayout())
+        self.btn_help = self._style_button(
+            Button(text="Yordam", size_hint_x=None, width=110, on_press=self.open_help),
+            bg_color=COLOR_CARD_BLUE,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-1,
+        )
+        help_bar.add_widget(self.btn_help)
+        self.menu_view.add_widget(help_bar)
+
+        # Sarlavha va yuklangan fayl ma'lumoti
+        header_box = BoxLayout(orientation="vertical", size_hint_y=None, height=110, spacing=4)
+        self.lbl_menu_title = Label(
+            text="BOSH MENYU",
+            color=COLOR_TEXT_DARK,
+            bold=True,
+            font_size=sp(24),
+        )
+        self.lbl_menu_info = Label(
+            text="Test fayli yuklanmagan",
+            color=COLOR_TEXT_DARK,
+            halign="center",
+            valign="middle",
+        )
+        self.lbl_menu_info.bind(size=self.lbl_menu_info.setter("text_size"))
+        header_box.add_widget(self.lbl_menu_title)
+        header_box.add_widget(self.lbl_menu_info)
+        self.menu_view.add_widget(header_box)
+
+        # Markaziy qator: Chapda Sozlamalar, O'rtada Start, O'ngda Fayl yuklash
+        center_row = BoxLayout(size_hint_y=None, height=84, spacing=10)
+        self.btn_menu_settings = self._style_button(
+            Button(text="Sozlamalar", on_press=self.open_settings),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-1,
+        )
+        self.btn_start = self._style_button(
+            Button(text="Start", disabled=True, bold=True, on_press=lambda _b: self.start_quiz()),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
+            font_scale=3,
+        )
+        self.btn_menu_load = self._style_button(
+            Button(text="Fayl yuklash", on_press=self.open_file_chooser),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-1,
+        )
+        center_row.add_widget(self.btn_menu_settings)
+        center_row.add_widget(self.btn_start)
+        center_row.add_widget(self.btn_menu_load)
+
+        self.menu_view.add_widget(BoxLayout())
+        self.menu_view.add_widget(center_row)
+        self.menu_view.add_widget(BoxLayout())
+
+        # Bosh menyu pastida Chiqish tugmasi
+        menu_bottom = BoxLayout(size_hint_y=None, height=50)
+        self.btn_menu_exit = self._style_button(
+            Button(text="Chiqish", on_press=self.exit_app),
+            bg_color=COLOR_BTN_DANGER,
+            text_color=COLOR_TEXT_LIGHT,
+        )
+        menu_bottom.add_widget(self.btn_menu_exit)
+        self.menu_view.add_widget(menu_bottom)
+
+    def _build_quiz_view(self) -> None:
+        self.quiz_view = BoxLayout(orientation="vertical", spacing=8)
+
+        # 1. Yuqori panel: Jami testlar, joriy test raqami, taymer va Sozlamalar tugmasi
+        top_panel = BoxLayout(orientation="vertical", size_hint_y=None, height=78, spacing=4)
+        with top_panel.canvas.before:
+            self._top_bg_color = Color(*COLOR_CARD_BLUE)
+            self._top_bg_rect = Rectangle(pos=top_panel.pos, size=top_panel.size)
+        top_panel.bind(
+            pos=lambda inst, p: setattr(self._top_bg_rect, "pos", p),
+            size=lambda inst, s: setattr(self._top_bg_rect, "size", s),
+        )
+
+        top_row1 = BoxLayout(size_hint_y=None, height=34, padding=(8, 2), spacing=8)
+        self.lbl_quiz_progress = Label(
+            text="Test 0 / 0",
+            color=COLOR_TEXT_DARK,
+            bold=True,
             halign="left",
             valign="middle",
         )
-        self.lbl_status.bind(size=self.lbl_status.setter("text_size"))
+        self.lbl_quiz_progress.bind(size=self.lbl_quiz_progress.setter("text_size"))
         self.lbl_timer = Label(
             text="30s",
-            color=COLOR_TEXT_LIGHT,
+            color=COLOR_TEXT_DARK,
+            bold=True,
             size_hint_x=None,
-            width=80,
+            width=70,
+            halign="right",
+            valign="middle",
         )
-        status_bar.add_widget(self.lbl_status)
-        status_bar.add_widget(self.lbl_timer)
-        self.add_widget(status_bar)
+        self.lbl_timer.bind(size=self.lbl_timer.setter("text_size"))
+        top_row1.add_widget(self.lbl_quiz_progress)
+        top_row1.add_widget(self.lbl_timer)
 
-        # Savol matni
-        self.q_scroll = ScrollView(size_hint_y=0.32)
+        top_row2 = BoxLayout(size_hint_y=None, height=38, padding=(8, 0, 8, 4), spacing=8)
+        self.lbl_score = Label(
+            text="To'g'ri: 0",
+            color=COLOR_TEXT_DARK,
+            halign="left",
+            valign="middle",
+        )
+        self.lbl_score.bind(size=self.lbl_score.setter("text_size"))
+        self.btn_quiz_settings = self._style_button(
+            Button(text="Sozlamalar", size_hint_x=None, width=125, on_press=self.open_settings),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-2,
+        )
+        top_row2.add_widget(self.lbl_score)
+        top_row2.add_widget(self.btn_quiz_settings)
+
+        top_panel.add_widget(top_row1)
+        top_panel.add_widget(top_row2)
+        self.quiz_view.add_widget(top_panel)
+
+        # 2. Oldingi test savoli va javobini ko'rsatuvchi blok
+        self.prev_box = BoxLayout(orientation="vertical", size_hint_y=None, height=74, padding=(8, 6))
+        with self.prev_box.canvas.before:
+            self._prev_bg_color = Color(0.84, 0.92, 0.99, 1.0)
+            self._prev_bg_rect = Rectangle(pos=self.prev_box.pos, size=self.prev_box.size)
+        self.prev_box.bind(
+            pos=lambda inst, p: setattr(self._prev_bg_rect, "pos", p),
+            size=lambda inst, s: setattr(self._prev_bg_rect, "size", s),
+        )
+        self.lbl_prev_qa = Label(
+            text="Oldingi savol: hali yo'q (1-test)",
+            color=COLOR_TEXT_DARK,
+            halign="left",
+            valign="top",
+        )
+        self.lbl_prev_qa.bind(
+            width=lambda inst, w: setattr(inst, "text_size", (w, None)),
+            texture_size=lambda inst, ts: setattr(self.prev_box, "height", min(max(ts[1] + 14, 54), 130)),
+        )
+        self.prev_box.add_widget(self.lbl_prev_qa)
+        self.quiz_view.add_widget(self.prev_box)
+
+        # 3. Joriy savol matni
+        self.q_scroll = ScrollView(size_hint_y=0.25)
         self.lbl_question = Label(
-            text="Test ishlash uchun 'Fayl' tugmasini bosing (.json yoki .txt).",
-            color=COLOR_TEXT_LIGHT,
+            text="",
+            color=COLOR_TEXT_DARK,
+            bold=True,
             size_hint_y=None,
             halign="left",
             valign="top",
         )
         self.lbl_question.bind(
             width=lambda inst, w: setattr(inst, "text_size", (w, None)),
-            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 60)),
+            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 50)),
         )
         self.q_scroll.add_widget(self.lbl_question)
-        self.add_widget(self.q_scroll)
+        self.quiz_view.add_widget(self.q_scroll)
 
-        # Javob variantlari ro'yxati
-        self.scroll = ScrollView(size_hint_y=0.68)
+        # 4. Variantlar ro'yxati
+        self.scroll = ScrollView(size_hint_y=0.75)
         self.options_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=8)
         self.options_box.bind(minimum_height=self.options_box.setter("height"))
         self.scroll.add_widget(self.options_box)
-        self.add_widget(self.scroll)
+        self.quiz_view.add_widget(self.scroll)
 
-        # Izoh va natija xabari
+        # 5. Joriy javob izohi va "Keyingi savol" tugmasi
         self.lbl_feedback = Label(
             text="",
-            color=COLOR_TEXT_LIGHT,
+            color=COLOR_TEXT_DARK,
+            bold=True,
             size_hint_y=None,
-            height=64,
+            height=54,
             halign="left",
             valign="middle",
         )
         self.lbl_feedback.bind(size=self.lbl_feedback.setter("text_size"))
-        self.add_widget(self.lbl_feedback)
+        self.quiz_view.add_widget(self.lbl_feedback)
 
-        # Asosiy boshqaruv tugmasi
-        self.btn_main = Button(
-            text="Testni boshlash",
-            size_hint_y=None,
-            height=52,
-            disabled=True,
-            on_press=self.on_main_button,
+        self.btn_next = self._style_button(
+            Button(text="Keyingi savol", size_hint_y=None, height=48, disabled=True, on_press=self.on_next_button),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
         )
-        self.add_widget(self.btn_main)
+        self.quiz_view.add_widget(self.btn_next)
 
+        # 6. Pastki qism: Testni to'xtatish va Chiqish tugmalari
+        bottom_bar = BoxLayout(size_hint_y=None, height=48, spacing=10)
+        self.btn_stop = self._style_button(
+            Button(text="Testni to'xtatish", on_press=self.stop_quiz),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+            font_scale=-1,
+        )
+        self.btn_exit = self._style_button(
+            Button(text="Chiqish", on_press=self.exit_app),
+            bg_color=COLOR_BTN_DANGER,
+            text_color=COLOR_TEXT_LIGHT,
+            font_scale=-1,
+        )
+        bottom_bar.add_widget(self.btn_stop)
+        bottom_bar.add_widget(self.btn_exit)
+        self.quiz_view.add_widget(bottom_bar)
+
+    def show_main_menu(self) -> None:
+        self._cancel_timer()
+        self.mode = "menu"
+        self.root_container.clear_widgets()
+        self.root_container.add_widget(self.menu_view)
+        self._refresh_menu_status()
         self.apply_font_size()
 
-    def _update_bg_rect(self, *_args) -> None:
-        self._bg_rect.pos = self.pos
-        self._bg_rect.size = self.size
+    def show_quiz_screen(self) -> None:
+        self.mode = "quiz"
+        self.root_container.clear_widgets()
+        self.root_container.add_widget(self.quiz_view)
+        self.apply_font_size()
+
+    def _refresh_menu_status(self) -> None:
+        if self.source_questions:
+            self.lbl_menu_info.text = (
+                f"Fayl: {self.loaded_file_name}\n"
+                f"Jami testlar: {len(self.source_questions)} ta | Vaqt: {self.selected_time_label}"
+            )
+            self.btn_start.disabled = False
+        else:
+            self.lbl_menu_info.text = "Test ishlash uchun 'Fayl yuklash' orqali .json yoki .txt fayl tanlang."
+            self.btn_start.disabled = True
 
     def change_font_size(self, delta: int) -> None:
         self.base_font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, self.base_font_size + delta))
@@ -271,15 +444,66 @@ class OfflineQuizLayout(BoxLayout):
 
     def apply_font_size(self) -> None:
         fs = self.base_font_size
-        self.lbl_question.font_size = sp(fs + 2)
-        self.lbl_status.font_size = sp(max(fs - 2, 11))
+        self.lbl_menu_title.font_size = sp(fs + 8)
+        self.lbl_menu_info.font_size = sp(fs)
+        self.lbl_quiz_progress.font_size = sp(fs)
         self.lbl_timer.font_size = sp(fs)
+        self.lbl_score.font_size = sp(max(fs - 1, 11))
+        self.lbl_prev_qa.font_size = sp(max(fs - 2, 11))
+        self.lbl_question.font_size = sp(fs + 2)
         self.lbl_feedback.font_size = sp(max(fs - 1, 12))
-        self.lbl_feedback.height = max(64, int(fs * 3.8))
-        self.btn_main.font_size = sp(fs + 1)
+        self.lbl_feedback.height = max(54, int(fs * 3.2))
+
+        self._style_button(self.btn_help, COLOR_CARD_BLUE, COLOR_TEXT_DARK, -1)
+        self._style_button(self.btn_menu_settings, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -1)
+        self._style_button(self.btn_start, COLOR_BTN_PRIMARY, COLOR_TEXT_LIGHT, 3)
+        self._style_button(self.btn_menu_load, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -1)
+        self._style_button(self.btn_menu_exit, COLOR_BTN_DANGER, COLOR_TEXT_LIGHT, 0)
+
+        self._style_button(self.btn_quiz_settings, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -2)
+        self._style_button(self.btn_next, COLOR_BTN_PRIMARY, COLOR_TEXT_LIGHT, 0)
+        self._style_button(self.btn_stop, COLOR_BTN_DEFAULT, COLOR_TEXT_DARK, -1)
+        self._style_button(self.btn_exit, COLOR_BTN_DANGER, COLOR_TEXT_LIGHT, -1)
 
         for btn in self.option_buttons:
             btn.font_size = sp(fs)
+
+    def open_help(self, _instance) -> None:
+        help_text = (
+            "1. Bosh menyuda 'Fayl yuklash' tugmasi orqali .json yoki .txt test faylini tanlang.\n"
+            "2. 'Sozlamalar' bo'limidan vaqt, savollarni aralashtirish va yozuv o'lchamini (A- / A+) sozlang.\n"
+            "3. 'Start' tugmasi bilan testni boshlang.\n"
+            "4. To'g'ri javob yashil, noto'g'ri javob qizil rangda ko'rinadi; 2-savoldan oldingi savol va javob ko'rinadi.\n"
+            "5. Pastda 'Testni to'xtatish' (natijani saqlash) va 'Chiqish' tugmalari mavjud."
+        )
+        box = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        with box.canvas.before:
+            Color(*COLOR_PASTEL_BLUE)
+            rect = Rectangle(pos=box.pos, size=box.size)
+        box.bind(
+            pos=lambda inst, p: setattr(rect, "pos", p),
+            size=lambda inst, s: setattr(rect, "size", s),
+        )
+
+        scroll = ScrollView()
+        lbl = Label(text=help_text, color=COLOR_TEXT_DARK, size_hint_y=None, halign="left", valign="top")
+        lbl.font_size = sp(max(self.base_font_size - 1, 13))
+        lbl.bind(
+            width=lambda inst, w: setattr(inst, "text_size", (w, None)),
+            texture_size=lambda inst, ts: setattr(inst, "height", max(ts[1] + 10, 120)),
+        )
+        scroll.add_widget(lbl)
+
+        btn_close = self._style_button(
+            Button(text="Yopish", size_hint_y=None, height=44),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
+        )
+        popup = Popup(title="Yordam", content=box, size_hint=(0.92, 0.72))
+        btn_close.bind(on_press=popup.dismiss)
+        box.add_widget(scroll)
+        box.add_widget(btn_close)
+        popup.open()
 
     def _get_start_dir(self) -> str:
         for candidate in ("/storage/emulated/0/Download", "/sdcard/Download", "/storage/emulated/0", "/sdcard"):
@@ -288,11 +512,22 @@ class OfflineQuizLayout(BoxLayout):
         return os.getcwd()
 
     def show_message(self, title: str, text: str) -> None:
-        box = BoxLayout(orientation="vertical", padding=10, spacing=10)
-        lbl = Label(text=text, font_size=sp(self.base_font_size))
+        box = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        with box.canvas.before:
+            Color(*COLOR_PASTEL_BLUE)
+            rect = Rectangle(pos=box.pos, size=box.size)
+        box.bind(
+            pos=lambda inst, p: setattr(rect, "pos", p),
+            size=lambda inst, s: setattr(rect, "size", s),
+        )
+        lbl = Label(text=text, color=COLOR_TEXT_DARK, font_size=sp(self.base_font_size))
         lbl.bind(width=lambda inst, w: setattr(inst, "text_size", (w - 20, None)))
-        btn = Button(text="OK", size_hint_y=None, height=44)
-        popup = Popup(title=title, content=box, size_hint=(0.85, 0.45))
+        btn = self._style_button(
+            Button(text="OK", size_hint_y=None, height=44),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
+        )
+        popup = Popup(title=title, content=box, size_hint=(0.88, 0.45))
         btn.bind(on_press=popup.dismiss)
         box.add_widget(lbl)
         box.add_widget(btn)
@@ -306,8 +541,12 @@ class OfflineQuizLayout(BoxLayout):
         content = BoxLayout(orientation="vertical", spacing=8, padding=8)
         chooser = FileChooserListView(path=self._get_start_dir(), filters=["*.json", "*.txt"])
         btns = BoxLayout(size_hint_y=None, height=46, spacing=8)
-        btn_cancel = Button(text="Bekor qilish")
-        btn_select = Button(text="Tanlash")
+        btn_cancel = self._style_button(Button(text="Bekor qilish"))
+        btn_select = self._style_button(
+            Button(text="Tanlash"),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
+        )
         btns.add_widget(btn_cancel)
         btns.add_widget(btn_select)
         content.add_widget(chooser)
@@ -383,79 +622,108 @@ class OfflineQuizLayout(BoxLayout):
                 raise ValueError("Faqat .json yoki .txt fayl tanlang.")
 
             self.source_questions = questions
-            self.lbl_status.text = f"Savollar: {len(questions)} ta | Vaqt: {self.selected_time_label}"
-            self.lbl_question.text = f"Fayl yuklandi: {name} ({len(questions)} ta savol)."
-            self.lbl_feedback.text = ""
-            self.btn_main.disabled = False
-            self.btn_main.text = "Testni boshlash"
+            self.loaded_file_name = name
+            self._refresh_menu_status()
+            self.show_message("Tayyor", f"Fayl yuklandi: {name}\nJami testlar: {len(questions)} ta.")
         except Exception as exc:
             self.show_message("Xatolik", str(exc))
 
     def open_settings(self, _instance) -> None:
-        content = BoxLayout(orientation="vertical", padding=12, spacing=12)
+        content = BoxLayout(orientation="vertical", padding=12, spacing=10)
+        with content.canvas.before:
+            Color(*COLOR_PASTEL_BLUE)
+            rect = Rectangle(pos=content.pos, size=content.size)
+        content.bind(
+            pos=lambda inst, p: setattr(rect, "pos", p),
+            size=lambda inst, s: setattr(rect, "size", s),
+        )
 
-        content.add_widget(Label(text="Har bir savol vaqti (10s - 10m):", size_hint_y=None, height=28))
+        lbl_time = Label(text="Har bir savol vaqti (10s - 10m):", color=COLOR_TEXT_DARK, size_hint_y=None, height=26)
         spinner = Spinner(
             text=self.selected_time_label,
             values=[label for label, _ in TIME_PRESETS],
             size_hint_y=None,
-            height=44,
+            height=42,
         )
+        content.add_widget(lbl_time)
         content.add_widget(spinner)
 
+        # Harflarni katta va kichik qilish bo'limi
+        font_header = BoxLayout(size_hint_y=None, height=38, spacing=8)
         lbl_font = Label(
-            text=f"Yozuv o'lchami: {self.base_font_size} sp",
-            size_hint_y=None,
-            height=28,
+            text=f"Harf o'lchami: {self.base_font_size} sp",
+            color=COLOR_TEXT_DARK,
+            halign="left",
+            valign="middle",
         )
+        lbl_font.bind(size=lbl_font.setter("text_size"))
+
+        btn_a_minus = self._style_button(
+            Button(text="A-", size_hint_x=None, width=48),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+        )
+        btn_a_plus = self._style_button(
+            Button(text="A+", size_hint_x=None, width=48),
+            bg_color=COLOR_BTN_DEFAULT,
+            text_color=COLOR_TEXT_DARK,
+        )
+        font_header.add_widget(lbl_font)
+        font_header.add_widget(btn_a_minus)
+        font_header.add_widget(btn_a_plus)
+        content.add_widget(font_header)
+
         slider_font = Slider(
             min=MIN_FONT_SIZE,
             max=MAX_FONT_SIZE,
             value=self.base_font_size,
             step=1,
             size_hint_y=None,
-            height=36,
+            height=34,
         )
-        slider_font.bind(value=lambda _s, val: setattr(lbl_font, "text", f"Yozuv o'lchami: {int(val)} sp"))
-        content.add_widget(lbl_font)
+
+        def _sync_font_label(new_val: int):
+            clamped = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(new_val)))
+            slider_font.value = clamped
+            lbl_font.text = f"Harf o'lchami: {clamped} sp"
+
+        slider_font.bind(value=lambda _s, val: _sync_font_label(val))
+        btn_a_minus.bind(on_press=lambda _b: _sync_font_label(slider_font.value - 2))
+        btn_a_plus.bind(on_press=lambda _b: _sync_font_label(slider_font.value + 2))
         content.add_widget(slider_font)
 
-        shuffle_row = BoxLayout(size_hint_y=None, height=40, spacing=8)
+        shuffle_row = BoxLayout(size_hint_y=None, height=38, spacing=8)
         chk_shuffle = CheckBox(active=self.shuffle_enabled, size_hint_x=None, width=40)
+        lbl_shuffle = Label(text="Savollarni aralashtirish", color=COLOR_TEXT_DARK, halign="left", valign="middle")
+        lbl_shuffle.bind(size=lbl_shuffle.setter("text_size"))
         shuffle_row.add_widget(chk_shuffle)
-        shuffle_row.add_widget(Label(text="Savollarni aralashtirish", halign="left"))
+        shuffle_row.add_widget(lbl_shuffle)
         content.add_widget(shuffle_row)
 
-        btn_save = Button(text="Saqlash", size_hint_y=None, height=46)
+        btn_save = self._style_button(
+            Button(text="Saqlash", size_hint_y=None, height=46),
+            bg_color=COLOR_BTN_PRIMARY,
+            text_color=COLOR_TEXT_LIGHT,
+        )
         content.add_widget(btn_save)
 
-        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.88, 0.68))
+        popup = Popup(title="Sozlamalar", content=content, size_hint=(0.90, 0.72))
 
         def _save(_btn):
             self.selected_time_label = spinner.text
             self.shuffle_enabled = chk_shuffle.active
             self.base_font_size = int(slider_font.value)
             self.apply_font_size()
-            if self.source_questions:
-                self.lbl_status.text = (
-                    f"Savollar: {len(self.source_questions)} ta | Vaqt: {self.selected_time_label}"
-                )
+            if self.mode == "menu":
+                self._refresh_menu_status()
             popup.dismiss()
 
         btn_save.bind(on_press=_save)
         popup.open()
 
-    def on_main_button(self, _instance) -> None:
-        if not self.questions and not self.source_questions:
-            return
-
-        if self.btn_main.text == "Testni boshlash" or self.btn_main.text == "Qayta boshlash":
-            self.start_quiz()
-        elif self.btn_main.text in ("Keyingi savol", "Natijani ko'rish"):
-            self.current_index += 1
-            self.show_question()
-
     def start_quiz(self) -> None:
+        if not self.source_questions:
+            return
         self.questions = list(self.source_questions)
         if self.shuffle_enabled:
             random.shuffle(self.questions)
@@ -463,9 +731,8 @@ class OfflineQuizLayout(BoxLayout):
         self.current_index = 0
         self.correct_count = 0
         self.history_lines = []
-        self.btn_stop.disabled = False
-        self.btn_load.disabled = True
-        self.btn_settings.disabled = True
+        self.last_qa_summary = None
+        self.show_quiz_screen()
         self.show_question()
 
     def show_question(self) -> None:
@@ -479,12 +746,19 @@ class OfflineQuizLayout(BoxLayout):
         num = self.current_index + 1
 
         self.answered_current = False
-        self.lbl_status.text = f"Savol {num}/{total} | To'g'ri: {self.correct_count}"
-        self.lbl_question.text = q.question
+        self.lbl_quiz_progress.text = f"Test {num} / {total}"
+        self.lbl_score.text = f"To'g'ri: {self.correct_count}"
+
+        if self.last_qa_summary:
+            self.lbl_prev_qa.text = f"Oldingi test:\n{self.last_qa_summary}"
+        else:
+            self.lbl_prev_qa.text = "Oldingi test: hali yo'q (birinchi test)"
+
+        self.lbl_question.text = f"{num}. {q.question}"
         self.q_scroll.scroll_y = 1.0
         self.lbl_feedback.text = ""
-        self.btn_main.disabled = True
-        self.btn_main.text = "Keyingi savol"
+        self.btn_next.disabled = True
+        self.btn_next.text = "Natijani ko'rish" if num >= total else "Keyingi savol"
 
         self.options_box.clear_widgets()
         self.option_buttons = []
@@ -495,7 +769,7 @@ class OfflineQuizLayout(BoxLayout):
                 font_size=sp(self.base_font_size),
                 background_normal="",
                 background_down="",
-                background_color=COLOR_DEFAULT,
+                background_color=COLOR_BTN_DEFAULT,
                 color=COLOR_TEXT_DARK,
                 disabled_color=COLOR_TEXT_DARK,
                 halign="left",
@@ -535,117 +809,4 @@ class OfflineQuizLayout(BoxLayout):
 
         q = self.questions[self.current_index]
         is_correct = chosen_idx == q.correct_index
-        if is_correct:
-            self.correct_count += 1
-
-        # Tugmalarni yashil / qizil rangga bo'yash
-        for idx, btn in enumerate(self.option_buttons):
-            btn.disabled = True
-            if idx == q.correct_index:
-                btn.background_color = COLOR_CORRECT
-                btn.color = COLOR_TEXT_LIGHT
-                btn.disabled_color = COLOR_TEXT_LIGHT
-            elif idx == chosen_idx:
-                btn.background_color = COLOR_WRONG
-                btn.color = COLOR_TEXT_LIGHT
-                btn.disabled_color = COLOR_TEXT_LIGHT
-
-        chosen_label = (
-            q.options[chosen_idx] if 0 <= chosen_idx < len(q.options) else "Vaqt tugadi / Javob berilmadi"
-        )
-        correct_label = q.options[q.correct_index]
-
-        feedback = "To'g'ri!" if is_correct else f"Xato. To'g'ri javob: {correct_label}"
-        if q.explanation:
-            feedback += f"\nIzoh: {q.explanation}"
-        self.lbl_feedback.text = feedback
-
-        mark = "TOG'RI" if is_correct else "XATO"
-        self.history_lines.append(
-            f"{self.current_index + 1}. [{mark}] {q.question}\n"
-            f"   Tanlov: {chosen_label} | To'g'ri: {correct_label}"
-        )
-
-        self.btn_main.disabled = False
-        if self.current_index + 1 >= len(self.questions):
-            self.btn_main.text = "Natijani ko'rish"
-        else:
-            self.btn_main.text = "Keyingi savol"
-
-    def stop_quiz(self, _instance) -> None:
-        self.finish_quiz(stopped_early=True)
-
-    def finish_quiz(self, stopped_early: bool) -> None:
-        self._cancel_timer()
-        self.btn_stop.disabled = True
-        self.btn_load.disabled = False
-        self.btn_settings.disabled = False
-        self.options_box.clear_widgets()
-        self.option_buttons = []
-
-        answered = len(self.history_lines)
-        total = len(self.questions)
-        denom = answered if stopped_early else total
-        percent = round((self.correct_count / denom) * 100) if denom else 0
-
-        status_word = "To'xtatildi" if stopped_early else "Yakunlandi"
-        summary = (
-            f"Holat: {status_word}\n"
-            f"Javob berilgan: {answered}/{total}\n"
-            f"To'g'ri javoblar: {self.correct_count}/{denom} ({percent}%)"
-        )
-        self.lbl_question.text = summary
-        self.lbl_feedback.text = ""
-        self.btn_main.disabled = False
-        self.btn_main.text = "Qayta boshlash"
-
-        if answered > 0:
-            saved_path = self._save_result_file(summary)
-            if saved_path:
-                self.lbl_feedback.text = f"Natija saqlandi: {saved_path}"
-
-    def _save_result_file(self, summary: str) -> Optional[str]:
-        try:
-            fname = f"quiz_natija_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-            text = summary + "\n\n" + "\n\n".join(self.history_lines)
-            if platform == "android":
-                return self._save_android(fname, text)
-            target_dir = self._get_start_dir()
-            full_path = os.path.join(target_dir, fname)
-            with open(full_path, "w", encoding="utf-8") as f:
-                f.write(text)
-            return full_path
-        except Exception:
-            return None
-
-    def _save_android(self, fname: str, text: str) -> str:
-        from android import mActivity
-        from jnius import autoclass
-
-        if autoclass("android.os.Build$VERSION").SDK_INT < 29:
-            full_path = os.path.join(mActivity.getExternalFilesDir(None).getAbsolutePath(), fname)
-            with open(full_path, "w", encoding="utf-8") as f:
-                f.write(text)
-            return full_path
-
-        ContentValues = autoclass("android.content.ContentValues")
-        Downloads = autoclass("android.provider.MediaStore$Downloads")
-        values = ContentValues()
-        values.put("_display_name", fname)
-        values.put("mime_type", "text/plain")
-        resolver = mActivity.getContentResolver()
-        uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
-        fd = resolver.openFileDescriptor(uri, "w").detachFd()
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        return f"Download/{fname}"
-
-
-class OfflineQuizApp(App):
-    def build(self):
-        self.title = "Offline Quiz"
-        return OfflineQuizLayout()
-
-
-if __name__ == "__main__":
-    OfflineQuizApp().run()
+        if is_correct
